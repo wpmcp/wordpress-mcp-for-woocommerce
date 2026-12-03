@@ -1046,7 +1046,7 @@ class Registrar
             return null;
         }
 
-        return new \WP_Error(
+        return Unavailable::undeclared_args($unknown, $allowed)->attach(new \WP_Error(
             'invalid_args',
             sprintf(
                 'Tool "%s" does not take %s. %s Nothing was changed.',
@@ -1059,7 +1059,7 @@ class Registrar
                 'unknown' => $unknown,
                 'allowed' => $allowed,
             ]
-        );
+        ));
     }
 
     /**
