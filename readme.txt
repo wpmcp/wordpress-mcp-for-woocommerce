@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 2.0.3
+Stable tag: 2.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,13 @@ Same safety core, same snapshot engine, scoped to what a WooCommerce store needs
 
 == Changelog ==
 
+= 2.0.4 =
+Clearer rate limit refusals.
+
+Refusals:
+
+* A call over the safety speed limit gets a clearer refusal: it names the tool that was not run, the limit, how many seconds to wait before retrying, and how a site administrator raises the limit. WPMCP sets no usage caps or credits; the safety speed limit, by default 120 actions a minute per user across all tools, only stops a runaway agent from flooding your site, and site developers can change it with the wpmcp_rate_limit, wpmcp_rate_limit_window and wpmcp_rate_limit_enabled filters (#1344).
+
 = 2.0.3 =
 Clear reconnect messages for AI apps and bad-argument refusals that say what to change.
 
@@ -175,6 +182,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.0.4 =
+Clearer rate limit refusals: they say how long to wait and how an administrator raises the safety speed limit (120 actions a minute by default).
 
 = 2.0.3 =
 Some AI apps may need to reconnect once: a connection the site removed, blocked or no longer knows is refused, and the message names your Connection page and MCP address.
