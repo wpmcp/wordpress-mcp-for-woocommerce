@@ -222,6 +222,7 @@ class ComposerStaticInit15d2cbf31f7c9cba70f09fa2e78409c1
         'WPMCP\\MCP\\Protocol_Revision' => __DIR__ . '/../..' . '/src/MCP/Protocol_Revision.php',
         'WPMCP\\MCP\\Refusal' => __DIR__ . '/../..' . '/src/MCP/Refusal.php',
         'WPMCP\\MCP\\Refusal_Result' => __DIR__ . '/../..' . '/src/MCP/Refusal_Result.php',
+        'WPMCP\\MCP\\Refused' => __DIR__ . '/../..' . '/src/MCP/Refused.php',
         'WPMCP\\MCP\\Registrar' => __DIR__ . '/../..' . '/src/MCP/Registrar.php',
         'WPMCP\\MCP\\Request_Log' => __DIR__ . '/../..' . '/src/MCP/Request_Log.php',
         'WPMCP\\MCP\\Route_Scoped_Mount' => __DIR__ . '/../..' . '/src/MCP/Route_Scoped_Mount.php',

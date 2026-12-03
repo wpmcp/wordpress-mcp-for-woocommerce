@@ -182,6 +182,7 @@ return array(
     'WPMCP\\MCP\\Protocol_Revision' => $baseDir . '/src/MCP/Protocol_Revision.php',
     'WPMCP\\MCP\\Refusal' => $baseDir . '/src/MCP/Refusal.php',
     'WPMCP\\MCP\\Refusal_Result' => $baseDir . '/src/MCP/Refusal_Result.php',
+    'WPMCP\\MCP\\Refused' => $baseDir . '/src/MCP/Refused.php',
     'WPMCP\\MCP\\Registrar' => $baseDir . '/src/MCP/Registrar.php',
     'WPMCP\\MCP\\Request_Log' => $baseDir . '/src/MCP/Request_Log.php',
     'WPMCP\\MCP\\Route_Scoped_Mount' => $baseDir . '/src/MCP/Route_Scoped_Mount.php',
