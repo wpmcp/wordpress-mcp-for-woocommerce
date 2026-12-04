@@ -107,6 +107,7 @@ return array(
     'WPMCP\\Auth\\Client_Registration' => $baseDir . '/src/Auth/Client_Registration.php',
     'WPMCP\\Auth\\Client_Store' => $baseDir . '/src/Auth/Client_Store.php',
     'WPMCP\\Auth\\Code_Store' => $baseDir . '/src/Auth/Code_Store.php',
+    'WPMCP\\Auth\\Cut_Off_Tokens' => $baseDir . '/src/Auth/Cut_Off_Tokens.php',
     'WPMCP\\Auth\\Endpoints' => $baseDir . '/src/Auth/Endpoints.php',
     'WPMCP\\Auth\\Mcp_Resource' => $baseDir . '/src/Auth/Mcp_Resource.php',
     'WPMCP\\Auth\\Network_Sites' => $baseDir . '/src/Auth/Network_Sites.php',

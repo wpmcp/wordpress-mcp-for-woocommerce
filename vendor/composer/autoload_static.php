@@ -147,6 +147,7 @@ class ComposerStaticInit15d2cbf31f7c9cba70f09fa2e78409c1
         'WPMCP\\Auth\\Client_Registration' => __DIR__ . '/../..' . '/src/Auth/Client_Registration.php',
         'WPMCP\\Auth\\Client_Store' => __DIR__ . '/../..' . '/src/Auth/Client_Store.php',
         'WPMCP\\Auth\\Code_Store' => __DIR__ . '/../..' . '/src/Auth/Code_Store.php',
+        'WPMCP\\Auth\\Cut_Off_Tokens' => __DIR__ . '/../..' . '/src/Auth/Cut_Off_Tokens.php',
         'WPMCP\\Auth\\Endpoints' => __DIR__ . '/../..' . '/src/Auth/Endpoints.php',
         'WPMCP\\Auth\\Mcp_Resource' => __DIR__ . '/../..' . '/src/Auth/Mcp_Resource.php',
         'WPMCP\\Auth\\Network_Sites' => __DIR__ . '/../..' . '/src/Auth/Network_Sites.php',
