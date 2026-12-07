@@ -22,11 +22,15 @@ class History_Page
         return 'wpmcp-op-' . preg_replace('/[^A-Za-z0-9_-]/', '', $operation_id);
     }
 
-    /** What an undone row shows in place of its Restore button (issue #593). */
+    /**
+     * What an undone row shows in place of its Restore button (issue #593).
+     * The stored UTC time is shown in the site time zone, named, the same
+     * way as the When column and the Audit Log.
+     */
     public static function undone_label(string $rolled_back_at): string
     {
-        /* translators: %s: UTC date and time the change was undone. */
-        return sprintf(__('Undone %s UTC', 'safe-mcp-for-woocommerce'), $rolled_back_at);
+        /* translators: %s: date, time and time zone the change was undone. */
+        return sprintf(__('Undone %s', 'safe-mcp-for-woocommerce'), Audit_Log_Page::site_time($rolled_back_at));
     }
 
     public function render(): void
@@ -35,12 +39,13 @@ class History_Page
         echo '<div class="wrap"><h1>' . esc_html(Plugin::page_title(__('Agent History', 'safe-mcp-for-woocommerce'))) . '</h1><table class="widefat"><thead><tr><th>Tool</th><th>Object</th><th>When</th><th></th></tr></thead><tbody>';
         $nonce = wp_create_nonce('wpmcp_restore');
         foreach ($ops as $op) {
+            $created = is_array($op) && is_string($op['created_at'] ?? null) ? $op['created_at'] : '';
             printf(
                 '<tr id="%s"><td>%s</td><td>%s</td><td>%s</td><td>',
                 esc_attr(self::row_anchor((string) $op['operation_id'])),
                 esc_html($op['tool_name']),
                 esc_html(List_Operations::object_label($op)),
-                esc_html($op['created_at'])
+                esc_html('' === $created ? '' : Audit_Log_Page::site_time($created))
             );
             if (! empty($op['rollback_available'])) {
                 printf(
@@ -57,23 +62,7 @@ class History_Page
             echo '</td></tr>';
         }
         echo '</tbody></table></div>';
-        // Inline JS: POST operation_id+nonce to ajaxurl action=wpmcp_restore, reload on success.
-        ?>
-        <script>
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('.wpmcp-restore');
-            if (! btn) {
-                return;
-            }
-            e.preventDefault();
-            var body = new URLSearchParams();
-            body.set('action', 'wpmcp_restore');
-            body.set('operation_id', btn.dataset.op);
-            body.set('nonce', btn.dataset.nonce);
-            fetch(ajaxurl, { method: 'POST', credentials: 'same-origin', body: body })
-                .then(function () { window.location.reload(); });
-        });
-        </script>
-        <?php
+        // The Restore buttons are wired by src/Admin/assets/history.js, which
+        // Screen_Assets loads on this screen only.
     }
 }

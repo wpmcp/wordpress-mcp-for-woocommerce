@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 2.0.5
+Stable tag: 2.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,8 +27,10 @@ The difference: **a snapshot before each supported write.** A wrong bulk price u
 
 = What agents can do =
 
-* Products: create, update, list, categories, stock and pricing
-* Orders: list, read, add order notes
+* Products: create, update, delete, list, bulk update, categories, stock and pricing, variations, low-stock reports, and bulk product imports (planned first, then applied)
+* Orders: list, read, update status, add order notes, sales reports
+* Coupons: create, update, delete, list, read and validate
+* Tax rates: list, create, update, delete
 * Store content: pages, posts, Gutenberg blocks, menus, media
 * SEO metadata through Yoast SEO, Rank Math, or SEOPress
 * Site context, diagnostics, exports, and scheduled maintenance
@@ -142,6 +144,32 @@ Same safety core, same snapshot engine, scoped to what a WooCommerce store needs
 
 == Changelog ==
 
+= 2.1.0 =
+Undo now checks for later changes before it restores, and sign-in fixes for more AI apps.
+
+Undo history from earlier versions:
+
+* Undo history recorded before 2.1.0 cannot be conflict-checked, so restoring it requires approval in wp-admin; a preview is available. Undo points recorded after the upgrade are conflict-checked.
+* The same rule covers any undo point without a recorded fingerprint: a default undo refuses it, preview: true shows what a restore would change, and a WPMCP site manager can approve the restore in wp-admin, with a recovery point saved first. A forced undo that cannot be verified afterwards is reported as incomplete, never as restored (#1438).
+
+Fixes:
+
+* Improved uninstall cleanup on sites using persistent object caching. WPMCP removes identifiable cache entries when data deletion is enabled and limits newly written transients to a maximum lifetime of seven days (#1437).
+
+Undo checks for later changes:
+
+* Before restoring, rollback-operation and rollback-session compare what they would restore with what the operation left, limited to the parts the write changed. A change made since by a person, another plugin or a later operation is a conflict; changes outside those parts are kept. Caches a plugin rebuilds on its own are dropped and rebuilt, never restored backward (#1421, #1432, #1434).
+* mode: strict (the default) refuses the whole undo on any conflict with rollback_conflict, and nothing changes. preview: true restores nothing and lists each object with its conflicts. mode: non_conflicting restores only the objects without a conflict and reports partial: true with skipped_conflicts (#1421, #1425).
+* An undo holds the mutation locks of every object it restores and is refused while another user holds the WordPress edit lock on a post it would restore (#1427).
+* mode: force restores over conflicts only after a site manager approves it in wp-admin; the approval is single use, expires after 10 minutes, and what it overwrites is saved first as a recovery session that can itself be undone (#1430).
+* Undoing a theme switch restores and verifies both theme settings (the template and the stylesheet) together, so a partly restored theme is never left behind (#1438).
+
+Connections and sign-in:
+
+* OAuth and MCP client compatibility: dynamic client registration returns the full client information response, tokens are read on CGI and FastCGI hosts, reconnects no longer count against the registration limit, and token writes are safe under parallel requests (#1405). The consent screen refuses a registered value the sanitizer would change (#1384, #1392).
+* MCP transport hardening: Origin validation, the OpenID jwks_uri, the PKCE verifier format, the redirect scheme policy, token revocation, and call-tool on a read-only connection (#1417).
+* The OAuth client registration rate limit window is capped at 7 days, and a value that is not a positive number falls back to the default of one hour (#1437).
+
 = 2.0.5 =
 Fixes from testing: plugin activation next to old autoloaders, sign-in from desktop and terminal apps, clear messages after a connection is removed, and an exact safety speed limit.
 
@@ -196,6 +224,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.1.0 =
+Undo now checks for later changes first. Undo history recorded before 2.1.0 cannot be conflict-checked, so restoring it requires approval in wp-admin; a preview is available.
 
 = 2.0.5 =
 Fixes: activating a plugin with an old Composer autoloader no longer takes the site down, and desktop and terminal apps such as Claude Code can sign in on their own local port.

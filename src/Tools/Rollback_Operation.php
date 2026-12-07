@@ -2,6 +2,7 @@
 
 namespace WPMCP\Tools;
 
+use WPMCP\Safety\Rollback_Conflicts;
 use WPMCP\Safety\Rollback_Service;
 use WPMCP\Safety\Snapshot_Store;
 
@@ -23,7 +24,13 @@ class Rollback_Operation
             return new \WP_Error('operation_not_found', self::not_found($operation_id));
         }
 
-        $restored = Rollback_Service::restore_operation($operation_id);
+        // A preview restores nothing: it lists the object, the hash the
+        // operation left, the hash now and any conflict (wpmcp-pro#225).
+        if (true === ($args['preview'] ?? false)) {
+            return Rollback_Service::preview_operation($operation_id);
+        }
+
+        $restored = Rollback_Service::restore_operation($operation_id, Rollback_Conflicts::mode($args['mode'] ?? null), is_string($args['approval_id'] ?? null) ? $args['approval_id'] : '');
 
         // The caller may not undo it: another
         // user's operation, or one whose undo takes a capability they lack.
@@ -32,6 +39,7 @@ class Rollback_Operation
         $refusal = Rollback_Service::take_refusal();
         if (null !== $refusal) {
             Rollback_Service::take_warnings();
+            Rollback_Service::take_refusal_code();
             return $refusal;
         }
 
@@ -42,11 +50,45 @@ class Rollback_Operation
             'restored' => $restored,
             'warnings' => Rollback_Service::take_warnings(),
         ];
+        // Refused with a warning (already undone, a plugin's dependents, an
+        // edit lock, a broken theme pair...): the code says which, and a
+        // preview reports the same one (wpmcp-pro#311).
+        $code = Rollback_Service::take_refusal_code();
+        if ('' !== $code) {
+            $out['refusal_code'] = $code;
+        }
+        // mode non_conflicting met a conflict: nothing was restored, and the
+        // object is named (wpmcp-pro#225).
+        $skipped = Rollback_Service::take_skipped();
+        if ([] !== $skipped) {
+            $out['partial']           = true;
+            $out                      = Rollback_Service::skipped_result($out, $skipped);
+        }
         // A created post the undo moved to the trash is named (issue #822):
         // restore-post brings it back.
         $trashed = Rollback_Service::take_trashed();
         if ([] !== $trashed) {
             $out['moved_to_trash'] = $trashed;
+        }
+        // A forced undo names the recovery session holding what it
+        // overwrote (wpmcp-pro#225).
+        $recovery = Rollback_Service::take_recovery();
+        if (null !== $recovery) {
+            $out['forced']           = true;
+            $out['recovery_session'] = $recovery['session_id'];
+            $out                     = Rollback_Service::legacy_result($out, $recovery);
+        }
+        // A theme switch pair that did not read back: incomplete, with the
+        // differences and whether the previous pair was put back
+        // (wpmcp-pro#293). Merged last, so no success field overwrites it.
+        $outcome = Rollback_Service::take_outcome();
+        if ([] !== $outcome) {
+            $earlier = is_array($out['differences'] ?? null) ? $out['differences'] : [];
+            $out     = array_merge($out, $outcome);
+            $out['differences'] = array_merge($earlier, is_array($outcome['differences'] ?? null) ? $outcome['differences'] : []);
+            if (array_key_exists('restored', $out)) {
+                $out['restored'] = false;
+            }
         }
         return $out;
     }

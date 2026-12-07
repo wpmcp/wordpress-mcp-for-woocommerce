@@ -67,6 +67,15 @@ class Build_Page
         $composed = Block_Composer::compose($spec['content']);
         $content  = $composed['markup'];
 
+        // A prop value the installed builder rejects, or a schema that could
+        // not be read, refuses the whole build before anything is written
+        // (wpmcp-pro#257); dry_run lists every one of them instead.
+        $refused = self::composed_errors($composed);
+        if ([] !== $refused) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- returned to the caller as a tool error, never echoed.
+            throw new \InvalidArgumentException('Nothing was written. ' . implode(' ', $refused));
+        }
+
         // What kses will remove from the composed page is reported (#1243).
         $sanitized = $this->kses->sanitization(0, $content);
 
@@ -230,6 +239,19 @@ class Build_Page
     }
 
     /**
+     * The values a dialect refused outright (its `errors` list), as strings.
+     *
+     * @param array<string, mixed> $composed
+     * @return list<string>
+     */
+    private static function composed_errors(array $composed): array
+    {
+        $errors = $composed['errors'] ?? [];
+
+        return is_array($errors) ? array_values(array_filter($errors, 'is_string')) : [];
+    }
+
+    /**
      * dry_run: validate, inspect, and compose, then write nothing.
      *
      * The spec has already been through Page_Spec (structure) by the time we
@@ -257,6 +279,7 @@ class Build_Page
 
         ksort($counts);
 
+        $problems = array_merge($problems, self::composed_errors($composed));
         $warnings = $problems;
         if ($composed['count'] > self::LARGE_PAGE_ELEMENTS) {
             $warnings[] = sprintf(

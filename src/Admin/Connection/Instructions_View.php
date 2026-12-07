@@ -149,8 +149,9 @@ final class Instructions_View
         $this->snippets->code('wpmcp-snippet-cursor', '.cursor/mcp.json', $made->configs['cursor']['snippet'] ?? '', $this->secret($made), __('Copy the Cursor config', 'safe-mcp-for-woocommerce'), __('Copied the Cursor config, with the password.', 'safe-mcp-for-woocommerce'));
         echo '</li>';
         $this->item(sprintf(
-            /* translators: %s: the server name wpmcp */
-            __('In Cursor\'s settings, find %s in the MCP list and make sure it is turned on.', 'safe-mcp-for-woocommerce'),
+            /* translators: 1: the page name Customize, 2: the server name wpmcp */
+            __('In Cursor, open %1$s in the sidebar, find %2$s among the MCP servers and make sure its toggle is on.', 'safe-mcp-for-woocommerce'),
+            '<strong>Customize</strong>',
             '<strong>wpmcp</strong>'
         ));
         $this->close();
@@ -256,7 +257,7 @@ final class Instructions_View
         $this->end_howto();
 
         if ($chatgpt) {
-            printf('<p class="wpmcp-callout">%s</p>', esc_html(Client_Config_Generator::chatgpt_developer_mode_note()));
+            printf('<p class="wpmcp-callout">%s</p>', esc_html(Client_Config_Generator::chatgpt_plan_note()));
         }
     }
 
@@ -352,19 +353,19 @@ final class Instructions_View
     {
         ?>
         <figure class="wpmcp-hint">
-            <div class="wpmcp-mock" role="img" aria-label="<?php echo esc_attr($chatgpt ? __('ChatGPT\'s connector form: a name, the MCP server URL and OAuth as the authentication.', 'safe-mcp-for-woocommerce') : __('Claude\'s custom connector form: a name and the remote MCP server URL.', 'safe-mcp-for-woocommerce')); ?>">
+            <div class="wpmcp-mock" role="img" aria-label="<?php echo esc_attr($chatgpt ? __('ChatGPT\'s Add custom MCP server form: a name, the server URL and OAuth as the authentication.', 'safe-mcp-for-woocommerce') : __('Claude\'s custom connector form: a name and the remote MCP server URL.', 'safe-mcp-for-woocommerce')); ?>">
                 <div class="wpmcp-mock__bar"><i></i><i></i><i></i><span><?php echo esc_html($chatgpt ? 'ChatGPT' : 'Claude'); ?></span></div>
                 <div class="wpmcp-mock__body">
-                    <div class="wpmcp-mock__title"><?php echo esc_html($chatgpt ? 'New connector' : 'Add custom connector'); ?></div>
+                    <div class="wpmcp-mock__title"><?php echo esc_html($chatgpt ? 'Add custom MCP server' : 'Add custom connector'); ?></div>
                     <div class="wpmcp-mock__field"><b>Name</b><span>WPMCP</span></div>
-                    <div class="wpmcp-mock__field"><b><?php echo esc_html($chatgpt ? 'MCP server URL' : 'Remote MCP server URL'); ?></b><span class="is-focus"><?php echo esc_html($endpoint); ?></span></div>
+                    <div class="wpmcp-mock__field"><b><?php echo esc_html($chatgpt ? 'Server URL' : 'Remote MCP server URL'); ?></b><span class="is-focus"><?php echo esc_html($endpoint); ?></span></div>
                     <?php if ($chatgpt) : ?>
                         <div class="wpmcp-mock__field"><b>Authentication</b><span>OAuth</span></div>
                     <?php endif; ?>
-                    <span class="wpmcp-mock__button<?php echo esc_attr($chatgpt ? '' : ' is-claude'); ?>"><?php echo esc_html($chatgpt ? 'Create' : 'Add'); ?></span>
+                    <span class="wpmcp-mock__button<?php echo esc_attr($chatgpt ? '' : ' is-claude'); ?>"><?php echo esc_html($chatgpt ? 'Create as a plugin' : 'Add'); ?></span>
                 </div>
             </div>
-            <figcaption><?php echo esc_html($chatgpt ? __('ChatGPT\'s connector form (simplified).', 'safe-mcp-for-woocommerce') : __('The connector needs only the address (simplified).', 'safe-mcp-for-woocommerce')); ?></figcaption>
+            <figcaption><?php echo esc_html($chatgpt ? __('ChatGPT\'s custom MCP server form (simplified).', 'safe-mcp-for-woocommerce') : __('The connector needs only the address (simplified).', 'safe-mcp-for-woocommerce')); ?></figcaption>
         </figure>
         <?php
     }

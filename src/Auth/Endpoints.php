@@ -45,28 +45,31 @@ if (! defined('ABSPATH')) {
  * not on rest_api_init: that action only fires when something builds the
  * REST server, which a plain GET for /.well-known/... never does.
  *  - POST /wp-json/wpmcp/v1/oauth/register            (RFC 7591 DCR) via register_rest_route
- *  - POST /wp-json/wpmcp/v1/oauth/authorize             (authorization_code, PKCE;
- *    a client_id that is an https URL is a Client ID Metadata Document, #388)
+ *  - GET|POST /wp-json/wpmcp/v1/oauth/authorize         (sends the browser to the
+ *    consent screen, which issues the authorization_code with PKCE; a
+ *    client_id that is an https URL is a Client ID Metadata Document, #388)
  *  - POST /wp-json/wpmcp/v1/oauth/token                  (authorization_code exchange)
  *
  * permission_callback is '__return_true' on every REST route: each handler
  * does its own request-shaped authorization (DCR is open registration by
- * design, per RFC 7591; authorize requires a logged-in WP user, checked
- * inside Authorization_Grant; token exchange is validated entirely by the
+ * design, per RFC 7591; authorize only redirects to the consent screen,
+ * which requires a signed-in WP user and a nonce-checked decision; token exchange is validated entirely by the
  * presented code/verifier, checked inside Token_Grant).
  *
- * A GET to the authorization endpoint is a browser sent by a client: it is
- * redirected to the consent screen (OAuth_Consent_Page, issue #454), where
+ * A GET or POST to the authorization endpoint is a browser sent by a
+ * client: it is redirected to the consent screen (OAuth_Consent_Page, issue #454), where
  * the signed-in user allows or denies the client and picks its access
  * level. Scopes (`mcp`, `mcp:read`) are enforced by Client_Access.
  *
  * See .superpowers/sdd/issue-43-report.md for the original architecture
  * writeup. Refresh tokens (#133), the consent screen and scope enforcement
- * (#454) came later; there is still no revocation endpoint.
+ * (#454) came later, then RFC 7009 revocation at
+ * POST /wp-json/wpmcp/v1/oauth/revoke and the OpenID jwks_uri at
+ * GET /wp-json/wpmcp/v1/oauth/jwks (wpmcp-pro#230).
  */
 class Endpoints
 {
-    public const NAMESPACE = 'wpmcp/v1';
+    public const REST_NAMESPACE = 'wpmcp/v1';
 
     public function register(): void
     {
@@ -78,7 +81,7 @@ class Endpoints
             // The address now says OAuth is off and how to switch it on.
             // It serves no OAuth at all: no client registration, no code,
             // no token, and the discovery documents stay absent.
-            register_rest_route(self::NAMESPACE, '/oauth/authorize', [
+            register_rest_route(self::REST_NAMESPACE, '/oauth/authorize', [
                 'methods'             => [ 'GET', 'POST' ],
                 'permission_callback' => '__return_true',
                 'callback'            => [$this, 'oauth_off'],
@@ -86,29 +89,42 @@ class Endpoints
             return;
         }
 
-        register_rest_route(self::NAMESPACE, '/oauth/register', [
+        register_rest_route(self::REST_NAMESPACE, '/oauth/register', [
             'methods'             => 'POST',
             'permission_callback' => '__return_true',
             'callback'            => [$this, 'register_client'],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/oauth/authorize', [
-            [
-                'methods'             => 'POST',
-                'permission_callback' => '__return_true',
-                'callback'            => [$this, 'authorize'],
-            ],
-            [
-                'methods'             => 'GET',
-                'permission_callback' => '__return_true',
-                'callback'            => [$this, 'authorize_redirect'],
-            ],
+        // GET and POST both send the browser on to the consent screen, the
+        // one place an authorization code is issued, after the signed-in
+        // user's nonce-checked Allow (OAuth_Consent_Page::decide()). The
+        // route itself issues nothing, so it is open to any caller.
+        register_rest_route(self::REST_NAMESPACE, '/oauth/authorize', [
+            'methods'             => [ 'GET', 'POST' ],
+            'permission_callback' => '__return_true',
+            'callback'            => [$this, 'authorize_redirect'],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/oauth/token', [
+        register_rest_route(self::REST_NAMESPACE, '/oauth/token', [
             'methods'             => 'POST',
             'permission_callback' => '__return_true',
             'callback'            => [$this, 'token'],
+        ]);
+
+        // RFC 7009 revocation (wpmcp-pro#230): the client authenticates in
+        // the handler, as at the token endpoint.
+        register_rest_route(self::REST_NAMESPACE, '/oauth/revoke', [
+            'methods'             => 'POST',
+            'permission_callback' => '__return_true',
+            'callback'            => [$this, 'revoke'],
+        ]);
+
+        // The jwks_uri of the OpenID discovery document: an empty key set,
+        // since no ID token is ever signed (wpmcp-pro#230).
+        register_rest_route(self::REST_NAMESPACE, '/oauth/jwks', [
+            'methods'             => 'GET',
+            'permission_callback' => '__return_true',
+            'callback'            => static fn (): \WP_REST_Response => new \WP_REST_Response(['keys' => []], 200),
         ]);
     }
 
@@ -279,32 +295,28 @@ class Endpoints
         return new \WP_REST_Response($result, 201);
     }
 
-    public function authorize(\WP_REST_Request $request): \WP_REST_Response
-    {
-        $result = Authorization_Grant::authorize($request->get_params());
-
-        if (is_wp_error($result)) {
-            $status = match ($result->get_error_code()) {
-                'login_required' => 401,
-                'access_denied'  => 403,
-                default          => 400,
-            };
-            return self::error_response($result, $status);
-        }
-
-        return new \WP_REST_Response($result, 200);
-    }
-
     /**
      * A browser arriving at the authorization endpoint (RFC 6749 4.1.1) is
      * sent on to the consent screen in wp-admin, which handles signing in
      * and asks the user. Nothing is validated or issued here; the consent
-     * screen vets the request before it shows or redirects anywhere.
+     * screen vets the request before it shows or redirects anywhere, and is
+     * the only place a code is issued.
+     *
+     * RFC 6749 lets a client use POST here as well; the parameters then come
+     * in the form body, and the answer is a 303 so the browser follows it
+     * with a GET to the consent screen.
      */
     public function authorize_redirect(\WP_REST_Request $request): \WP_REST_Response
     {
-        $response = new \WP_REST_Response(null, 302);
-        $response->header('Location', \WPMCP\Admin\OAuth_Consent_Page::url($request->get_query_params()));
+        $params = $request->get_query_params();
+        $status = 302;
+        if ('POST' === $request->get_method()) {
+            $params = $request->get_body_params() + $params;
+            $status = 303;
+        }
+
+        $response = new \WP_REST_Response(null, $status);
+        $response->header('Location', \WPMCP\Admin\OAuth_Consent_Page::url($params));
 
         return $response;
     }
@@ -375,6 +387,23 @@ class Endpoints
         }
 
         return new \WP_REST_Response($result, 200);
+    }
+
+    /**
+     * RFC 7009 token revocation (Token_Revocation): 200 with an empty body
+     * for every token, the caller's own (revoked) and any other (untouched)
+     * alike; invalid_client (401) when client authentication fails;
+     * invalid_request (400) without a token.
+     */
+    public function revoke(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $result = Token_Revocation::revoke($request->get_params());
+
+        if (is_wp_error($result)) {
+            return self::error_response($result, 'invalid_client' === $result->get_error_code() ? 401 : 400);
+        }
+
+        return new \WP_REST_Response(null, 200);
     }
 
     private static function error_response(\WP_Error $error, int $status): \WP_REST_Response

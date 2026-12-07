@@ -36,8 +36,14 @@ final class Site_Tables
      *    undone a second time (issue #593).
      * 3: wpmcp_snapshots.object_ref, the object a row without a numeric id
      *    changed (a term, file, option or plugin; issue #723).
+     * 4: wpmcp_snapshots.after_hash and before_hash, the fingerprints an
+     *    operation left and found, so an undo can detect a later change to
+     *    the object (wpmcp-pro#225).
+     * 5: no schema change; stamps Snapshot_Store::LEGACY_FLOOR_OPTION, so
+     *    undo points recorded by released 2.0.x are told apart from new ones
+     *    (legacy undo points need an approved restore).
      */
-    public const VERSION = '3';
+    public const VERSION = '5';
 
     /** Per-site option recording the VERSION a site's tables were built at. */
     public const VERSION_OPTION = 'wpmcp_site_tables_version';
@@ -68,16 +74,63 @@ final class Site_Tables
         Cron_Registry::for_each_site($network_wide, [self::class, 'install']);
     }
 
-    /** Create or upgrade every table on the current site and record the version. */
-    public static function install(): void
+    /**
+     * Create or upgrade every table on the current site. The version is
+     * recorded only once every table this build installs is there, so a
+     * failed CREATE is retried on the next admin or REST request instead of
+     * being marked done. Prints nothing, so activation stays silent.
+     *
+     * @return bool Whether every table exists.
+     */
+    public static function install(): bool
     {
+        $complete = true;
         foreach (Data_Registry::TABLES as $table) {
             $owner = self::installers()[ $table ] ?? null;
-            if (null !== $owner && class_exists($owner)) {
-                call_user_func([$owner, 'install']);
+            if (null === $owner || ! class_exists($owner)) {
+                continue;
+            }
+            $installer = [$owner, 'install'];
+            if (is_callable($installer)) {
+                call_user_func($installer);
+            }
+            if (! self::table_exists($table)) {
+                $complete = false;
             }
         }
-        update_option(self::VERSION_OPTION, self::VERSION, true);
+
+        if ($complete) {
+            update_option(self::VERSION_OPTION, self::VERSION, true);
+        }
+
+        return $complete;
+    }
+
+    /**
+     * Whether $table (without the site's prefix) exists on the current site.
+     * SHOW TABLES LIKE is the check; SHOW COLUMNS backs it up because SHOW
+     * TABLES does not list a temporary table, which is what the WordPress
+     * test suite turns a CREATE TABLE into.
+     */
+    public static function table_exists(string $table): bool
+    {
+        $wpdb = $GLOBALS['wpdb'] ?? null;
+        if (! $wpdb instanceof \wpdb) {
+            return false;
+        }
+
+        $name = $wpdb->prefix . $table;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- existence check of this plugin's own table right after creating it; must see the live schema.
+        if ($name === $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($name)))) {
+            return true;
+        }
+
+        $suppress = $wpdb->suppress_errors(true);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- as above.
+        $columns = $wpdb->get_col($wpdb->prepare('SHOW COLUMNS FROM %i', $name));
+        $wpdb->suppress_errors($suppress);
+
+        return [] !== $columns;
     }
 
     /** Install on the current site unless it is already at VERSION. */

@@ -110,7 +110,7 @@ final class Check_View
             wp_kses(sprintf(
                 /* translators: %s: the endpoint path */
                 __('Check that the address in its settings ends in %s.', 'safe-mcp-for-woocommerce'),
-                '<code>/wp-json/mcp/wpmcp-server</code>'
+                '<code>' . esc_html(\WPMCP\Auth\Mcp_Resource::relative_path()) . '</code>'
             ), [ 'code' => [] ]),
             esc_html__('Some apps connect only when you start a new chat or conversation.', 'safe-mcp-for-woocommerce')
         );
@@ -227,7 +227,7 @@ final class Check_View
                     __('Check that the file is valid JSON and saved as %s.', 'safe-mcp-for-woocommerce'),
                     '<code>.cursor/mcp.json</code>'
                 ),
-                __('Make sure wpmcp is turned on in Cursor\'s MCP settings.', 'safe-mcp-for-woocommerce'),
+                __('Make sure wpmcp is turned on under Customize in Cursor\'s sidebar.', 'safe-mcp-for-woocommerce'),
             ],
             Client_App::Antigravity => [
                 __('Quit and reopen Antigravity: it keeps its old settings until it restarts.', 'safe-mcp-for-woocommerce'),
@@ -238,7 +238,7 @@ final class Check_View
                 sprintf(
                     /* translators: %s: the endpoint path */
                     __('Check that the address ends in %s and that the app sends the Authorization header.', 'safe-mcp-for-woocommerce'),
-                    '<code>/wp-json/mcp/wpmcp-server</code>'
+                    '<code>' . esc_html(\WPMCP\Auth\Mcp_Resource::relative_path()) . '</code>'
                 ),
             ],
         };

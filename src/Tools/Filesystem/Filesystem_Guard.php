@@ -414,7 +414,8 @@ class Filesystem_Guard
             @file_put_contents($dir . '/.htaccess', "Require all denied\n");
             @file_put_contents($dir . '/index.html', '');
         }
-        return self::backup_to_dir($abs, $dir, ABSPATH, gmdate('Ymd-His'));
+        // The time, then a long random part, so the name cannot be guessed.
+        return self::backup_to_dir($abs, $dir, ABSPATH, gmdate('Ymd-His') . '-' . bin2hex(random_bytes(16)));
     }
 
     /**
@@ -422,19 +423,17 @@ class Filesystem_Guard
      */
     public static function log(string $op, string $rel_path): void
     {
-        $log = get_option(self::AUDIT_OPTION, []);
-        if (! is_array($log)) {
-            $log = [];
-        }
-        $log[] = [
-            'op'   => $op,
-            'path' => $rel_path,
-            'user' => get_current_user_id(),
-            'time' => time(),
-        ];
-        if (count($log) > self::AUDIT_MAX) {
-            $log = array_slice($log, -self::AUDIT_MAX);
-        }
-        update_option(self::AUDIT_OPTION, $log, false);
+        // Compare-and-swap append: a row another request records at the same
+        // moment is kept, not overwritten (wpmcp-pro#229).
+        \WPMCP\Auth\Atomic_Option::append(
+            self::AUDIT_OPTION,
+            [
+                'op'   => $op,
+                'path' => $rel_path,
+                'user' => get_current_user_id(),
+                'time' => time(),
+            ],
+            self::AUDIT_MAX
+        );
     }
 }

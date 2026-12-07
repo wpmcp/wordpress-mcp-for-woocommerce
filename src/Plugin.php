@@ -519,6 +519,7 @@ final class Plugin
      */
     public function register_builder_runtime_hooks(): void
     {
+        $this->group_enabled('elementor') && class_exists('\\WPMCP\\Tools\\Elementor\\Widget_Schema_Cache') && ( new \WPMCP\Tools\Elementor\Widget_Schema_Cache() )->register_hooks(); // central-list-ok: widget schema cache invalidation (wpmcp-pro#22) needs plugin and theme change hooks at boot
         // The widget and block builders are part of the off-directory
         // add-on, so this build has no runtime hooks to wire.
         // Theme-builder site parts (issue #70): register the wpmcp_template
@@ -538,6 +539,9 @@ final class Plugin
         // Image optimization runs, tool-upload optimization and modern
         // format delivery (issue #432), gated on the media group.
         $this->edition()->run('runtime.image_optimization', $this->edition_context(null));
+        // Elementor Pro document upkeep (snippets stored with the old location
+        // names are moved to the ones Elementor Pro prints, once).
+        $this->edition()->run('runtime.elementor_pro', $this->edition_context(null));
         // File tool backups written before #609 kept their .php names under
         // uploads; rename them once to names no server executes (issue #622).
         add_action('init', [\WPMCP\Tools\Filesystem\Legacy_Backup_Migration::class, 'maybe_run'], 20);
@@ -587,6 +591,7 @@ final class Plugin
             // Management_Access::add_handler(), which refuses before they run.
             Management_Access::register();
             add_action('admin_menu', [$this, 'register_admin_menu']);
+            add_action('admin_enqueue_scripts', [\WPMCP\Admin\Screen_Assets::class, 'enqueue']);
             Management_Access::add_handler('wp_ajax_wpmcp_restore', [new Restore_Controller(), 'handle']);
             // The Audit Log's Undo session button (issue #1150).
             Management_Access::add_handler('wp_ajax_' . Restore_Controller::SESSION_ACTION, [new Restore_Controller(), 'handle_session']);
@@ -738,6 +743,7 @@ final class Plugin
             // a deeper history than the flat cap keeps it until the owner
             // decides, and this is the notice that asks.
             Snapshot_Retention_Notice::register();
+            \WPMCP\Admin\Rollback_Approval_Notice::register(); // central-list-ok: forced rollbacks waiting for a person (wpmcp-pro#225)
             // Backup folder served over the web (issue #846): a Dashboard
             // warning from the stored self-check, no request on page load.
             Backup_Dir_Notice::register();
@@ -1087,11 +1093,14 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/rollback-operation',
             'free',
-            'Undo a single operation by restoring its pre-change snapshot',
+            'Undo one operation if nothing changed since',
             [
                 'type'       => 'object',
                 'properties' => [
                     'operation_id' => [ 'type' => 'string' ],
+                    'mode'         => [ 'type' => 'string', 'enum' => [ 'strict', 'non_conflicting', 'force' ] ], // central-list-ok: rollback mode of an existing tool (wpmcp-pro#225)
+                    'approval_id'  => [ 'type' => 'string' ], // central-list-ok: forced-rollback approval (wpmcp-pro#225)
+                    'preview'      => [ 'type' => 'boolean' ], // central-list-ok: conflict preview of an existing tool (wpmcp-pro#225)
                 ],
                 'required'   => [ 'operation_id' ],
             ],
@@ -1103,11 +1112,14 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/rollback-session',
             'free',
-            'Undo all operations from a session by restoring each object\'s pre-session snapshot',
+            'Undo a session if nothing changed since',
             [
                 'type'       => 'object',
                 'properties' => [
-                    'session_id' => [ 'type' => 'string' ],
+                    'session_id'  => [ 'type' => 'string' ],
+                    'mode'        => [ 'type' => 'string', 'enum' => [ 'strict', 'non_conflicting', 'force' ] ], // central-list-ok: rollback mode of an existing tool (wpmcp-pro#225)
+                    'approval_id' => [ 'type' => 'string' ], // central-list-ok: forced-rollback approval (wpmcp-pro#225)
+                    'preview'     => [ 'type' => 'boolean' ], // central-list-ok: conflict preview of an existing tool (wpmcp-pro#225)
                 ],
                 'required'   => [ 'session_id' ],
             ],
@@ -3461,7 +3473,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/remove-block',
             'free',
-            'Remove ONE block by path (zero-based indexes into the parse-blocks tree, descending innerBlocks); nested removals keep the container. Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; undo: rollback-operation',
+            'Remove ONE block by path (zero-based indexes into the parse-blocks tree, descending innerBlocks); nested removals keep the container. Needs expected_hash (content_hash from parse-blocks); stale reads refused. Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4714,7 +4726,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/set-post-meta',
             'free',
-            'Set a single meta key/value on a post. Refuses protected meta keys (a leading underscore, or is_protected_meta). Snapshotted via object_type post; rollback-operation restores the prior value',
+            'Set a single meta key/value on a post. Refuses protected meta keys (a leading underscore, or is_protected_meta). Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4806,11 +4818,14 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-widget-schema',
             'free',
-            'The settings schema for one Elementor widget type: curated typed params (defaults, enums, responsive hints, required plugin) for cataloged widgets, or with full:true (and for non-cataloged widgets) the full introspected control stack',
+            'Elementor widget schema: curated params if cataloged, else (or mode summary) live summary of any widget; mode detailed: named controls/sections',
             [
                 'type'       => 'object',
                 'properties' => [
                     'widget_name' => [ 'type' => 'string' ],
+                    'mode'        => [ 'type' => 'string', 'enum' => [ 'summary', 'detailed' ] ],
+                    'controls'    => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ], // central-list-ok: detailed mode input
+                    'sections'    => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ], // central-list-ok: detailed mode input
                     'full'        => [ 'type' => 'boolean' ],
                 ],
                 'required'   => [ 'widget_name' ],
@@ -5069,7 +5084,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-order-status',
             'free',
-            'Change a WooCommerce order\'s status, validated against the store\'s registered statuses. Snapshotted via the wc_order object type so rollback-operation restores the prior status exactly. HPOS- and CPT-safe',
+            'Change a WooCommerce order\'s status, validated against the store\'s registered statuses. Undo: rollback-operation. HPOS- and CPT-safe',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5711,7 +5726,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-menu-item',
             'free',
-            'Update a navigation menu item\'s title, url, parent, or position. Snapshotted as a post; rollback-operation restores the prior values exactly',
+            'Update a navigation menu item\'s title, url, parent, or position. Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5839,7 +5854,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-fields',
             'free',
-            'Set one or more ACF field values on a post via update_field(). Snapshotted as a post; rollback-operation restores the prior values exactly. Disabled by default (site must opt in via the wpmcp_enable_acf_write filter)',
+            'Set one or more ACF field values on a post via update_field(). Undo: rollback-operation. Disabled by default (site must opt in via the wpmcp_enable_acf_write filter)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5963,7 +5978,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-seo-meta',
             'free',
-            'Set a post\'s SEO title, meta description, focus keyword, canonical URL and/or robots flags (noindex/nofollow) via the active SEO plugin\'s postmeta keys. Snapshotted as a post; rollback-operation restores the prior values exactly',
+            'Set a post\'s SEO title, meta description, focus keyword, canonical URL and/or robots flags (noindex/nofollow) via the active SEO plugin\'s postmeta keys. Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [

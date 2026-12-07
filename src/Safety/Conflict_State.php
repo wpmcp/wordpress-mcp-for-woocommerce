@@ -1,0 +1,649 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WPMCP\Safety;
+
+if (! defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * What an undo would overwrite, and whether anyone changed it since
+ * (wpmcp-pro#225, #31, #284, #286).
+ *
+ * A conflict means the undo would overwrite something someone changed. So
+ * each undo point records its restoration footprint: the parts of its object
+ * its write changed, as scope keys, each with a hash of the value the write
+ * left (the scope, kept in the snapshot under SCOPE_KEY, format version
+ * SCOPE_VERSION). A later undo compares those hashes with the object now, and
+ * restores only those parts. Anything outside the footprint is neither
+ * compared nor restored, so a later, unrelated change (an SEO field, a
+ * regenerated stylesheet, a table added beside the one undone) is kept.
+ *
+ * Scope keys:
+ *
+ * - post: `post` (it exists, its type, whether it is in the trash: always
+ *   compared, so a deleted or replaced target is a conflict), `col:<column>`
+ *   for the content columns of POST_COLUMNS, `meta:<key>` for a meta key
+ *   (an absent key and an empty one differ, so deleting a key the write set
+ *   is a conflict), `terms:<taxonomy>`. The footprint is every one of these
+ *   whose value the write changed, found by comparing the snapshot with the
+ *   post right after the write. Meta keys in VOLATILE_META (bookkeeping and
+ *   caches regenerated on a view or a save: edit locks, generated CSS,
+ *   element caches, Elementor 4.x load markers) are never in a footprint,
+ *   so they are never compared and never restored backward (restore_plan()).
+ *   VOLATILE_META is a code filter, wpmcp_conflict_volatile_meta, and never
+ *   read from an option, so an agent's option write cannot widen it.
+ * - option: `option`, the whole stored value; or, for an option holding
+ *   independent entries, `entry:<id>` for each entry the write touched, as
+ *   the integration that owns the option declares them through the
+ *   wpmcp_conflict_option_entries filter, with each entry's value read
+ *   through wpmcp_conflict_option_entry (TablePress's table id map,
+ *   wpmcp-pro#286). The integration's restore narrows to the same entries,
+ *   and keeps anything shared (TablePress's last_id) safe on its own.
+ *
+ * Undo points recorded before scopes existed carry only a whole-object
+ * fingerprint (after_hash, format 1) or none (released 2.0.x). Format 1 is
+ * compared with legacy_fingerprint(), the exact format-1 algorithm, and
+ * restores the whole object as it did; none is reported as unchecked. Neither
+ * is ever compared against a scope.
+ *
+ * The editor lock is not part of any of this: a post another user is
+ * editing refuses the undo before anything is compared (Edit_Lock).
+ */
+final class Conflict_State
+{
+    /** Object types with a fingerprint. */
+    public const TYPES = [ 'post', 'option' ];
+
+    /** The snapshot data key holding an undo point's scope. */
+    public const SCOPE_KEY = 'conflict_scope';
+
+    /** The scope format version. */
+    public const SCOPE_VERSION = 2;
+
+    /** The snapshot data key a rollback sets to the scope keys a post restore is limited to. */
+    public const RESTORE_KEYS = 'restore_keys';
+
+    /** Post columns a post undo writes back and a person can change. */
+    private const POST_COLUMNS = [
+        'post_author', 'post_date_gmt', 'post_content', 'post_title', 'post_excerpt', 'post_status',
+        'comment_status', 'ping_status', 'post_password', 'post_name', 'post_parent', 'menu_order',
+        'post_type', 'post_mime_type', 'post_content_filtered',
+    ];
+
+    /** Meta keys (exact) and prefixes (ending in *) never compared and never restored backward. */
+    private const VOLATILE_META = [
+        '_edit_lock', '_edit_last', '_encloseme', '_pingme',
+        '_elementor_css', '_elementor_element_cache', '_elementor_page_assets*', '_elementor_screenshot*',
+        '_elementor_inline_svg', '_oembed_*', '_thumbnail_id_preview',
+        // Block suite stylesheets and caches their plugins rebuild on a view.
+        '_themeisle_gutenberg_block_stylesheet', '_themeisle_gutenberg_block_styles', '_eb_reusable_block_ids',
+        '_uag_page_assets', '_uag_css_file_name', '_uag_js_file_name', 'stackable_optimized_css', 'stackable_optimized_css_raw',
+        // Elementor 4.x writes these on a read, on documents nobody edits
+        // (opening the editor on one page loads others, wpmcp-pro#284): the
+        // prop type migration marker and the global class usage index flag.
+        '_elementor_migrations_state_*', '_elementor_global_class_usage_indexed*',
+    ];
+
+    /**
+     * Volatile keys that are bookkeeping, not caches: a post undo leaves
+     * them as they are. Every other volatile key is a cache or a marker
+     * derived from the content, and a post undo drops it, so its owner
+     * rebuilds it from the restored content (Elementor re-runs its prop type
+     * migrations when `_elementor_migrations_state_*` is missing; keeping the
+     * current marker would let it skip migrating an older layout the undo
+     * brought back). A key the filter adds is treated as a cache.
+     */
+    private const KEPT_ON_UNDO = [ '_edit_lock', '_edit_last', '_encloseme', '_pingme', '_thumbnail_id_preview' ];
+
+    /** The format-1 volatile list, frozen: legacy_fingerprint() must hash exactly as format 1 did. */
+    private const LEGACY_VOLATILE_META = [
+        '_edit_lock', '_edit_last', '_encloseme', '_pingme', '_wp_old_slug', '_wp_old_date',
+        '_elementor_css', '_elementor_element_cache', '_elementor_page_assets*', '_elementor_screenshot*',
+        '_elementor_inline_svg', '_oembed_*', '_thumbnail_id_preview',
+        '_themeisle_gutenberg_block_stylesheet', '_themeisle_gutenberg_block_styles', '_eb_reusable_block_ids',
+        '_uag_page_assets', '_uag_css_file_name', '_uag_js_file_name', 'stackable_optimized_css', 'stackable_optimized_css_raw',
+    ];
+
+    public static function supports(string $object_type): bool
+    {
+        return in_array($object_type, self::TYPES, true);
+    }
+
+    /**
+     * The object's whole-object fingerprint now (format 1 with the current
+     * volatile list), read fresh, or null for a type without one. Used where
+     * a write checks its own object between two moments (Safe_Mutation's
+     * recovery), never to compare against an undo point's scope.
+     */
+    public static function fingerprint(string $object_type, mixed $object_id): ?string
+    {
+        return self::whole($object_type, $object_id, null);
+    }
+
+    /** The format-1 fingerprint, exactly as format-1 undo points recorded it. */
+    public static function legacy_fingerprint(string $object_type, mixed $object_id): ?string
+    {
+        return self::whole($object_type, $object_id, self::LEGACY_VOLATILE_META);
+    }
+
+    /** @param array<int, string>|null $volatile null: the current (filtered) list. */
+    private static function whole(string $object_type, mixed $object_id, ?array $volatile): ?string
+    {
+        if ('post' === $object_type && is_numeric($object_id)) {
+            $state = self::post_state((int) $object_id, $volatile);
+            if (null === $state) {
+                return hash('sha256', 'absent');
+            }
+            return hash('sha256', (string) wp_json_encode([ $state['columns'], $state['meta'], $state['terms'] ]));
+        }
+        if ('option' === $object_type && is_string($object_id) && '' !== $object_id) {
+            $value = self::option_raw($object_id);
+            return hash('sha256', null === $value ? 'absent' : 'value:' . self::text($value));
+        }
+
+        return null;
+    }
+
+    /**
+     * A post as comparable parts, read fresh, or null when it does not exist.
+     *
+     * @param array<int, string>|null $volatile
+     * @return array{columns: array<string, string>, meta: array<string, array<int, string>>, terms: array<string, array<int, int>>, guard: array<int, mixed>}|null
+     */
+    private static function post_state(int $post_id, ?array $volatile = null): ?array
+    {
+        clean_post_cache($post_id);
+        wp_cache_delete($post_id, 'post_meta');
+
+        $row = get_post($post_id, ARRAY_A);
+        if (! is_array($row)) {
+            return null;
+        }
+        $terms = [];
+        foreach (get_object_taxonomies(self::text($row['post_type'] ?? '')) as $taxonomy) {
+            $ids = wp_get_object_terms($post_id, $taxonomy, [ 'fields' => 'ids', 'update_term_meta_cache' => false ]);
+            if (is_array($ids)) {
+                $terms[ $taxonomy ] = $ids;
+            }
+        }
+
+        return self::normalize_post($row, get_post_meta($post_id), $terms, $volatile);
+    }
+
+    /**
+     * A post snapshot's before-image as comparable parts, or null when the
+     * post did not exist.
+     *
+     * @param array<array-key, mixed> $data
+     * @return array{columns: array<string, string>, meta: array<string, array<int, string>>, terms: array<string, array<int, int>>, guard: array<int, mixed>}|null
+     */
+    private static function snapshot_post_state(array $data): ?array
+    {
+        if (! is_array($data['post'] ?? null)) {
+            return null;
+        }
+
+        return self::normalize_post($data['post'], $data['meta'] ?? [], is_array($data['terms'] ?? null) ? $data['terms'] : [], null);
+    }
+
+    /**
+     * @param array<array-key, mixed>      $row
+     * @param array<array-key, mixed>      $stored_terms
+     * @param array<int, string>|null      $volatile
+     * @return array{columns: array<string, string>, meta: array<string, array<int, string>>, terms: array<string, array<int, int>>, guard: array<int, mixed>}
+     */
+    private static function normalize_post(array $row, mixed $stored_meta, array $stored_terms, ?array $volatile): array
+    {
+        $columns = [];
+        foreach (self::POST_COLUMNS as $column) {
+            $columns[ $column ] = self::text($row[ $column ] ?? '');
+        }
+
+        $meta = [];
+        foreach (is_array($stored_meta) ? $stored_meta : [] as $key => $values) {
+            $key = (string) $key;
+            if (null === $volatile ? self::is_volatile($key) : self::matches($key, $volatile)) {
+                continue;
+            }
+            $meta[ $key ] = array_values(array_map(static fn (mixed $value): string => self::text($value), is_array($values) ? $values : [ $values ]));
+        }
+        ksort($meta, SORT_STRING);
+
+        $terms = [];
+        foreach ($stored_terms as $taxonomy => $ids) {
+            $ids = array_map(static fn (mixed $v): int => is_numeric($v) ? (int) $v : 0, is_array($ids) ? $ids : []);
+            if ([] === $ids) {
+                continue;
+            }
+            sort($ids);
+            $terms[ (string) $taxonomy ] = $ids;
+        }
+        ksort($terms, SORT_STRING);
+
+        return [
+            'columns' => $columns,
+            'meta'    => $meta,
+            'terms'   => $terms,
+            'guard'   => [ true, $columns['post_type'], 'trash' === $columns['post_status'] ],
+        ];
+    }
+
+    /**
+     * The value of one scope key in a post state (null state: the post does
+     * not exist), as a hash. An absent meta key hashes differently from an
+     * empty one.
+     *
+     * @param array<string, mixed>|null $state
+     */
+    private static function post_key_hash(?array $state, string $key): string
+    {
+        if (null === $state) {
+            return hash('sha256', 'absent');
+        }
+        [ $kind, $name ] = array_pad(explode(':', $key, 2), 2, '');
+        $value = match ($kind) {
+            'post'  => $state['guard'],
+            'col'   => self::map($state['columns'])[ $name ] ?? null,
+            'meta'  => self::map($state['meta'])[ $name ] ?? null,
+            'terms' => self::map($state['terms'])[ $name ] ?? [],
+            default => null,
+        };
+
+        return hash('sha256', (string) wp_json_encode([ $key, $value ]));
+    }
+
+    /**
+     * The scope keys whose value differs between a post's before-image and
+     * its state now: what a write changed. Always includes `post`.
+     *
+     * @param array<string, mixed>|null $before
+     * @param array<string, mixed>|null $after
+     * @return array<int, string>
+     */
+    private static function post_footprint(?array $before, ?array $after): array
+    {
+        $keys = [ 'post' ];
+        if (null === $before || null === $after) {
+            // A creation or a deletion: the whole post is the footprint.
+            $state = $after ?? $before ?? [];
+            foreach (self::POST_COLUMNS as $column) {
+                $keys[] = 'col:' . $column;
+            }
+            foreach (array_keys(self::map($state['meta'] ?? [])) as $meta_key) {
+                $keys[] = 'meta:' . $meta_key;
+            }
+            foreach (array_keys(self::map($state['terms'] ?? [])) as $taxonomy) {
+                $keys[] = 'terms:' . $taxonomy;
+            }
+            return $keys;
+        }
+        $candidates = [];
+        foreach (self::POST_COLUMNS as $column) {
+            $candidates[] = 'col:' . $column;
+        }
+        foreach (array_unique(array_merge(array_keys(self::map($before['meta'])), array_keys(self::map($after['meta'])))) as $meta_key) {
+            $candidates[] = 'meta:' . $meta_key;
+        }
+        foreach (array_unique(array_merge(array_keys(self::map($before['terms'])), array_keys(self::map($after['terms'])))) as $taxonomy) {
+            $candidates[] = 'terms:' . $taxonomy;
+        }
+        foreach ($candidates as $key) {
+            if (self::post_key_hash($before, $key) !== self::post_key_hash($after, $key)) {
+                $keys[] = $key;
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * The entries of an option an integration declared for this undo point,
+     * or null for the whole option.
+     *
+     * @param array<array-key, mixed> $data The snapshot data.
+     * @return array<int, string>|null
+     */
+    private static function option_entries(string $name, array $data): ?array
+    {
+        /**
+         * Filter: the entries of a shared option an undo point covers, or
+         * null for the whole option. An integration that keeps independent
+         * entries in one option (TablePress's table id map) returns the
+         * entries the write touched, and must restore only those.
+         *
+         * @param array<int, string>|null $entries
+         * @param string                  $name The option name.
+         * @param array                   $data The option snapshot's data.
+         */
+        $entries = apply_filters('wpmcp_conflict_option_entries', null, $name, $data);
+        if (! is_array($entries)) {
+            return null;
+        }
+
+        return array_values(array_unique(array_map(static fn (mixed $e): string => self::text($e), $entries)));
+    }
+
+    private static function option_key_hash(string $name, string $key, mixed $raw): string
+    {
+        if ('option' === $key) {
+            return hash('sha256', null === $raw ? 'absent' : 'value:' . self::text($raw));
+        }
+        $entry = substr($key, strlen('entry:'));
+        /**
+         * Filter: the value of one entry of a shared option (see
+         * wpmcp_conflict_option_entries), null when it has none.
+         *
+         * @param mixed  $value
+         * @param string $name  The option name.
+         * @param string $entry The entry id.
+         * @param mixed  $raw   The option's stored value (null when absent).
+         */
+        $value = apply_filters('wpmcp_conflict_option_entry', null, $name, $entry, $raw);
+
+        return hash('sha256', (string) wp_json_encode([ $key, $value ]));
+    }
+
+    /** The option's stored value, read from the table (null when absent). */
+    private static function option_raw(string $name): ?string
+    {
+        $wpdb = $GLOBALS['wpdb'] ?? null;
+        if (! $wpdb instanceof \wpdb) {
+            return null;
+        }
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the conflict check must see the row as other processes left it, not this request's options cache.
+        $value = $wpdb->get_var($wpdb->prepare('SELECT option_value FROM %i WHERE option_name = %s LIMIT 1', $wpdb->options, $name));
+
+        return null === $value ? null : self::text($value);
+    }
+
+    /**
+     * The hashes of these scope keys on the object now.
+     *
+     * @param array<int, string> $keys
+     * @return array<string, string>
+     */
+    public static function current(string $object_type, mixed $object_id, array $keys): array
+    {
+        $out = [];
+        if ('post' === $object_type && is_numeric($object_id)) {
+            $state = self::post_state((int) $object_id);
+            foreach ($keys as $key) {
+                $out[ $key ] = self::post_key_hash($state, $key);
+            }
+        } elseif ('option' === $object_type && is_string($object_id)) {
+            $raw = self::option_raw($object_id);
+            foreach ($keys as $key) {
+                $out[ $key ] = self::option_key_hash($object_id, $key, $raw);
+            }
+        }
+        ksort($out, SORT_STRING);
+
+        return $out;
+    }
+
+    /**
+     * The hashes of these scope keys in a snapshot's before-image.
+     *
+     * @param array<array-key, mixed> $snapshot
+     * @param array<int, string>      $keys
+     * @return array<string, string>
+     */
+    public static function before(array $snapshot, array $keys): array
+    {
+        $type = self::text($snapshot['object_type'] ?? '');
+        $data = self::map($snapshot['data'] ?? []);
+        $out  = [];
+        if ('post' === $type) {
+            $state = self::snapshot_post_state($data);
+            foreach ($keys as $key) {
+                $out[ $key ] = self::post_key_hash($state, $key);
+            }
+        } elseif ('option' === $type) {
+            $name = self::text($data['name'] ?? $snapshot['object_id'] ?? '');
+            $raw  = true === (bool) ($data['existed'] ?? false) ? self::text($data['value'] ?? '') : null;
+            foreach ($keys as $key) {
+                $out[ $key ] = self::option_key_hash($name, $key, $raw);
+            }
+        }
+        ksort($out, SORT_STRING);
+
+        return $out;
+    }
+
+    /**
+     * An undo point's scope (key => hash of the value its write left), or
+     * null when it has none (recorded before scopes, format 1 or none).
+     *
+     * @param array<array-key, mixed> $snapshot
+     * @return array<string, string>|null
+     */
+    public static function scope(array $snapshot): ?array
+    {
+        $scope = self::map($snapshot['data'] ?? [])[ self::SCOPE_KEY ] ?? null;
+        if (! is_array($scope) || self::SCOPE_VERSION !== ($scope['v'] ?? null) || ! is_array($scope['after'] ?? null)) {
+            return null;
+        }
+        $out = [];
+        foreach ($scope['after'] as $key => $hash) {
+            $out[ (string) $key ] = self::text($hash);
+        }
+
+        return $out;
+    }
+
+    /**
+     * A digest of a scope map, for reports and the ledger's 64 character
+     * hash columns.
+     *
+     * @param array<string, string> $map
+     */
+    public static function digest(array $map): string
+    {
+        ksort($map, SORT_STRING);
+
+        return hash('sha256', 'v' . self::SCOPE_VERSION . ':' . (string) wp_json_encode($map));
+    }
+
+    /**
+     * What an operation's write left, read now: its footprint with the
+     * hashes of what it holds, or null when the undo point cannot be read
+     * back (or the type has no fingerprint). Taken right after a write, so
+     * record_after() can record that moment even when it runs later.
+     *
+     * @return array<string, string>|null
+     */
+    public static function scope_now(string $operation_id, string $object_type, mixed $object_id): ?array
+    {
+        if (! self::supports($object_type)) {
+            return null;
+        }
+        $row      = Snapshot_Store::get_by_operation($operation_id);
+        $snapshot = is_array($row['snapshot'] ?? null) ? $row['snapshot'] : null;
+        if (null === $snapshot || self::text($snapshot['object_type'] ?? '') !== $object_type) {
+            return null;
+        }
+        $data = self::map($snapshot['data'] ?? []);
+        if ('post' === $object_type) {
+            $keys = self::post_footprint(self::snapshot_post_state($data), self::post_state(is_numeric($object_id) ? (int) $object_id : 0));
+        } else {
+            $entries = self::option_entries(self::text($object_id), $data);
+            $keys    = null === $entries ? [ 'option' ] : array_map(static fn (string $e): string => 'entry:' . $e, $entries);
+        }
+
+        return self::current($object_type, $object_id, $keys);
+    }
+
+    /**
+     * Record on an operation's undo point what its write left: the scope
+     * (its footprint, with the hashes of what it left) in the snapshot, and
+     * the scope's digests in the ledger's after_hash and before_hash. Called
+     * right after the write, and again whenever the write's own follow-up
+     * (a stylesheet refresh, the entries it touched) changes what it left.
+     * $scope is what scope_now() returned at an earlier moment, to record
+     * that moment instead of now. A no-op for a type without one.
+     * $fingerprint and $before are the caller's whole-object fingerprints,
+     * used only when the undo point cannot be read back.
+     *
+     * @param array<string, string>|null $scope
+     */
+    public static function record_after(string $operation_id, string $object_type, mixed $object_id, ?string $fingerprint = null, ?string $before = null, ?array $scope = null): void
+    {
+        if (! self::supports($object_type)) {
+            return;
+        }
+        $after = $scope ?? self::scope_now($operation_id, $object_type, $object_id);
+        $row   = null === $after ? null : Snapshot_Store::get_by_operation($operation_id);
+        if (null === $after || ! is_array($row['snapshot'] ?? null)) {
+            $fingerprint ??= self::fingerprint($object_type, $object_id);
+            if (null !== $fingerprint) {
+                Snapshot_Store::set_after_hash($operation_id, $fingerprint, $before);
+            }
+            return;
+        }
+
+        $snapshot                = $row['snapshot'];
+        $data                    = self::map($snapshot['data'] ?? []);
+        $data[ self::SCOPE_KEY ] = [ 'v' => self::SCOPE_VERSION, 'after' => $after ];
+        $snapshot['data']        = $data;
+        Snapshot_Store::update_snapshot($operation_id, $snapshot, self::text($row['object_ref'] ?? ''));
+        Snapshot_Store::set_after_hash($operation_id, self::digest($after), self::digest(self::before($snapshot, array_map('strval', array_keys($after)))));
+    }
+
+    /**
+     * The meta a post restore leaves: `restore`, every key it rewrites with
+     * its values (in the snapshot's order, so an untouched post reads back
+     * byte for byte), and `delete`, the keys it removes. A key in the
+     * footprint ($keys; every non-volatile key when $keys is null, as an undo
+     * point without a scope always did) gets the snapshot's values, or is
+     * removed when the snapshot has none. A key outside it keeps what it
+     * holds now, and one deleted since stays deleted. Volatile keys are never
+     * written back: caches and load markers are removed so their owners
+     * rebuild them, bookkeeping (KEPT_ON_UNDO) keeps what it holds now.
+     *
+     * @param array<array-key, mixed>  $snapshotted Meta in the snapshot.
+     * @param array<array-key, mixed>  $current     Meta now.
+     * @param array<int, string>|null  $keys        The scope keys the restore covers.
+     * @return array{restore: array<string, mixed>, delete: array<int, string>}
+     */
+    public static function restore_plan(array $snapshotted, array $current, ?array $keys): array
+    {
+        $restore = [];
+        $names   = array_unique(array_merge(array_map('strval', array_keys($snapshotted)), array_map('strval', array_keys($current))));
+        foreach ($names as $name) {
+            $now = array_key_exists($name, $current);
+            if (self::is_volatile($name)) {
+                if ($now && self::matches($name, self::KEPT_ON_UNDO)) {
+                    $restore[ $name ] = $current[ $name ];
+                }
+                continue;
+            }
+            if (null === $keys || in_array('meta:' . $name, $keys, true)) {
+                if (array_key_exists($name, $snapshotted)) {
+                    $restore[ $name ] = $snapshotted[ $name ];
+                }
+                continue;
+            }
+            if ($now) {
+                $restore[ $name ] = $current[ $name ];
+            }
+        }
+        $delete = array_values(array_diff(array_map('strval', array_keys($current)), array_map('strval', array_keys($restore))));
+
+        return [ 'restore' => $restore, 'delete' => $delete ];
+    }
+
+    /**
+     * The post columns a scoped restore writes back: the snapshotted row with
+     * every content column outside $keys taken from the post now.
+     *
+     * @param array<array-key, mixed> $snapshotted The snapshotted row.
+     * @param array<array-key, mixed> $current     The row now.
+     * @param array<int, string>      $keys
+     * @return array<array-key, mixed>
+     */
+    public static function scoped_columns(array $snapshotted, array $current, array $keys): array
+    {
+        foreach (self::POST_COLUMNS as $column) {
+            if (! in_array('col:' . $column, $keys, true) && array_key_exists($column, $current)) {
+                $snapshotted[ $column ] = $current[ $column ];
+            }
+        }
+
+        return $snapshotted;
+    }
+
+    /**
+     * Whether a scoped post restore covers this taxonomy.
+     *
+     * @param array<int, string>|null $keys
+     */
+    public static function covers_terms(?array $keys, string $taxonomy): bool
+    {
+        return null === $keys || in_array('terms:' . $taxonomy, $keys, true);
+    }
+
+    /**
+     * What restoring an undo point would change on its object now: the
+     * scope keys whose value differs between the snapshot's before-image
+     * and the object's current state (post: `post` when the post's
+     * existence, type or trash state differs, then columns, meta and
+     * terms; option: `option`). Describes the restore only; it says
+     * nothing about who changed what since, and is never a fingerprint.
+     *
+     * @param array<array-key, mixed> $snapshot
+     * @return array<int, string>
+     */
+    public static function differences(array $snapshot, string $object_type, mixed $object_id): array
+    {
+        if ('post' === $object_type && is_numeric($object_id)) {
+            $before = self::snapshot_post_state(self::map($snapshot['data'] ?? []));
+            $now    = self::post_state((int) $object_id);
+            $keys   = self::post_footprint($before, $now);
+            return array_values(array_filter($keys, static fn (string $k): bool => self::post_key_hash($before, $k) !== self::post_key_hash($now, $k)));
+        }
+        if ('option' === $object_type && is_string($object_id) && '' !== $object_id) {
+            return self::before($snapshot, [ 'option' ]) === self::current('option', $object_id, [ 'option' ]) ? [] : [ 'option' ];
+        }
+
+        return [];
+    }
+
+    public static function is_volatile(string $key): bool
+    {
+        $volatile = apply_filters('wpmcp_conflict_volatile_meta', self::VOLATILE_META);
+
+        return self::matches($key, is_array($volatile) ? $volatile : self::VOLATILE_META);
+    }
+
+    /** @param array<array-key, mixed> $patterns exact keys and prefixes ending in * */
+    private static function matches(string $key, array $patterns): bool
+    {
+        foreach ($patterns as $pattern) {
+            $pattern = self::text($pattern);
+            if ('' === $pattern) {
+                continue;
+            }
+            $matches = str_ends_with($pattern, '*') ? str_starts_with($key, substr($pattern, 0, -1)) : $key === $pattern;
+            if ($matches) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A scalar as text; '' for anything else. */
+    private static function text(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function map(mixed $value): array
+    {
+        return is_array($value) ? $value : [];
+    }
+}

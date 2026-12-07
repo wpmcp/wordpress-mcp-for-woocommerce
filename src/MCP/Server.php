@@ -7,6 +7,7 @@ use WPMCP\Kernel\Request_Context;
 use WP\MCP\Core\McpAdapter;
 use WP\MCP\Domain\Prompts\McpPrompt;
 use WP\MCP\Domain\Resources\McpResource;
+use WP\MCP\Infrastructure\ErrorHandling\Contracts\McpErrorHandlerInterface;
 use WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler;
 use WP\MCP\Infrastructure\Observability\NullMcpObservabilityHandler;
 use WP\MCP\Transport\HttpTransport;
@@ -38,7 +39,7 @@ class Server
 {
     /** Must match Client_Config_Generator::ROUTE, asserted by the test suite. */
     public const SERVER_ID = 'wpmcp-server';
-    public const NAMESPACE = 'mcp';
+    public const REST_NAMESPACE = 'mcp';
 
     /**
      * The server_name the adapter reports as serverInfo.name on the
@@ -119,13 +120,13 @@ class Server
 
         $result = $adapter->create_server(
             self::SERVER_ID,
-            self::NAMESPACE,
+            self::REST_NAMESPACE,
             self::SERVER_ID,
             self::SERVER_NAME,
             __('AI builds and edits your WordPress site, with a snapshot before each supported write.', 'safe-mcp-for-woocommerce'),
             defined('WPMCP_VERSION') ? WPMCP_VERSION : '0.0.0',
             [ HttpTransport::class ],
-            ErrorLogMcpErrorHandler::class,
+            self::error_handler(),
             NullMcpObservabilityHandler::class,
             $tools,
             self::resources(),
@@ -137,6 +138,22 @@ class Server
             // serve its admin screens and its REST abilities routes.
             error_log('[wpmcp] MCP server registration failed: ' . $result->get_error_message()); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
         }
+    }
+
+    /**
+     * Our handler keeps an unauthenticated probe's expected 401 out of the
+     * error log unless debug is on (wpmcp/wpmcp-pro#260). It implements the
+     * adapter's interface, so an older adapter copy that wins the autoload
+     * without that interface gets the adapter's own handler instead of a
+     * fatal on every REST request.
+     *
+     * @return class-string<McpErrorHandlerInterface>
+     */
+    private static function error_handler(): string
+    {
+        return interface_exists(McpErrorHandlerInterface::class)
+            ? Mcp_Error_Log::class
+            : ErrorLogMcpErrorHandler::class;
     }
 
     /**
@@ -232,6 +249,6 @@ class Server
     /** The absolute endpoint, for anything that needs to show it to a user. */
     public static function endpoint(): string
     {
-        return home_url(Client_Config_Generator::ROUTE);
+        return Client_Config_Generator::endpoint();
     }
 }

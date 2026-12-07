@@ -91,7 +91,7 @@ class Ability_Grid_Page
      */
     public function handle_request(array $post): ?array
     {
-        $action = self::str($post['wpmcp_grid_action'] ?? '');
+        $action = sanitize_key(self::str($post['wpmcp_grid_action'] ?? ''));
         if ('' === $action) {
             return null;
         }
@@ -100,7 +100,7 @@ class Ability_Grid_Page
             return ['error' => __('You are not allowed to manage MCP abilities on this site.', 'safe-mcp-for-woocommerce')];
         }
 
-        if (! wp_verify_nonce(self::str($post['_wpnonce'] ?? ''), self::NONCE_ACTION)) {
+        if (false === wp_verify_nonce(sanitize_text_field(self::str($post['_wpnonce'] ?? '')), self::NONCE_ACTION)) {
             return ['error' => __('Security check failed. Reload the page and try again.', 'safe-mcp-for-woocommerce')];
         }
 
@@ -413,10 +413,30 @@ class Ability_Grid_Page
         return is_string($value) ? $value : '';
     }
 
+    /**
+     * The fields a grid form posts, each sanitized as it is read. The nonce
+     * and the capability are verified in handle_request() before any is
+     * acted on.
+     *
+     * @return array<string, string>
+     */
+    private static function posted(): array
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- verified in handle_request() before anything is acted on.
+        $posted = [];
+        foreach ([ 'wpmcp_grid_action', '_wpnonce', 'ability', 'domain', 'enabled' ] as $key) {
+            if (isset($_POST[ $key ]) && is_string($_POST[ $key ])) {
+                $posted[ $key ] = sanitize_text_field(wp_unslash($_POST[ $key ]));
+            }
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        return $posted;
+    }
+
     public function render(): void
     {
-        // phpcs:ignore -- nonce + capability are verified inside handle_request().
-        $result = $this->handle_request(wp_unslash($_POST));
+        $result = $this->handle_request(self::posted());
         $nonce  = wp_create_nonce(self::NONCE_ACTION);
         ?>
         <div class="wrap">
@@ -617,7 +637,6 @@ class Ability_Grid_Page
             </div>
             <?php endforeach; ?>
             </div>
-            <?php $this->render_filter_script(); ?>
         </div>
         <?php
     }
@@ -725,88 +744,19 @@ class Ability_Grid_Page
     }
 
     /**
-     * Vanilla, dependency-free filter (issue #880). It only shows and hides
-     * rows and sections: no request, no state written, so the toggles and
-     * the governance audit log behave exactly as before.
+     * The strings of the filter in src/Admin/assets/ability-grid.js (issue
+     * #880), which Screen_Assets loads on this screen only. The filter only
+     * shows and hides rows and sections: no request, no state written, so the
+     * toggles and the governance audit log behave exactly as without it.
+     *
+     * @return array<string, string>
      */
-    private function render_filter_script(): void
+    public static function script_strings(): array
     {
-        $i18n = [
+        return [
             /* translators: %d: number of matching abilities. */
             'matches' => __('%d abilities match.', 'safe-mcp-for-woocommerce'),
             'none'    => __('No abilities match.', 'safe-mcp-for-woocommerce'),
         ];
-        ?>
-        <script>
-        (function () {
-            var box = document.getElementById('wpmcp-ability-filters');
-            if (! box) {
-                return;
-            }
-            var i18n = <?php echo wp_json_encode($i18n); ?>;
-            var search = document.getElementById('wpmcp-ability-search');
-            var state = document.getElementById('wpmcp-ability-state');
-            var risk = document.getElementById('wpmcp-ability-risk');
-            var status = document.getElementById('wpmcp-ability-status');
-            var sections = Array.prototype.slice.call(document.querySelectorAll('details.wpmcp-domain'));
-            var timer = null;
-            box.hidden = false;
-            box.style.display = 'flex';
-
-            function apply() {
-                var q = search.value.trim().toLowerCase();
-                var s = state.value;
-                var r = risk.value;
-                var active = '' !== q || '' !== s || '' !== r;
-                var total = 0;
-                sections.forEach(function (section) {
-                    var shown = 0;
-                    section.querySelectorAll('tr.wpmcp-ability-row').forEach(function (row) {
-                        var ok = (! q || -1 !== row.dataset.name.toLowerCase().indexOf(q))
-                            && (! s || row.dataset.state === s)
-                            && (! r || -1 !== (' ' + row.dataset.risk + ' ').indexOf(' ' + r + ' '));
-                        row.hidden = ! ok;
-                        if (ok) {
-                            shown++;
-                        }
-                    });
-                    total += shown;
-                    section.hidden = active && 0 === shown;
-                    if (active && shown > 0 && ! section.open) {
-                        section.open = true;
-                        section.dataset.filterOpened = '1';
-                    } else if (! active && '1' === section.dataset.filterOpened) {
-                        section.open = false;
-                        delete section.dataset.filterOpened;
-                    }
-                });
-                document.querySelectorAll('.wpmcp-domain-group-section').forEach(function (group) {
-                    group.hidden = active && null === group.querySelector('details.wpmcp-domain:not([hidden])');
-                });
-                status.textContent = ! active ? '' : (0 === total ? i18n.none : i18n.matches.replace('%d', total));
-            }
-
-            search.addEventListener('input', function () {
-                clearTimeout(timer);
-                timer = setTimeout(apply, 150);
-            });
-            state.addEventListener('change', apply);
-            risk.addEventListener('change', apply);
-            document.getElementById('wpmcp-ability-expand').addEventListener('click', function () {
-                sections.forEach(function (section) {
-                    if (! section.hidden) {
-                        section.open = true;
-                    }
-                });
-            });
-            document.getElementById('wpmcp-ability-collapse').addEventListener('click', function () {
-                sections.forEach(function (section) {
-                    section.open = false;
-                    delete section.dataset.filterOpened;
-                });
-            });
-        }());
-        </script>
-        <?php
     }
 }
