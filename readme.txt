@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 2.2.0
+Stable tag: 2.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,7 +144,7 @@ Same safety core, same snapshot engine, scoped to what a WooCommerce store needs
 
 == Changelog ==
 
-= 2.2.0 =
+= 2.2.1 =
 Undo now checks for later changes before it restores, and sign-in fixes for more AI apps.
 
 Undo history from earlier versions:
@@ -225,7 +225,7 @@ Admin:
 
 == Upgrade Notice ==
 
-= 2.2.0 =
+= 2.2.1 =
 Undo now checks for later changes first. Undo history recorded before 2.1.0 cannot be conflict-checked, so restoring it requires approval in wp-admin; a preview is available.
 
 = 2.0.5 =
