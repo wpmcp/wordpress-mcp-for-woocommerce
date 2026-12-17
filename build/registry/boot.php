@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 return [
     'format' => 1,
-    'hash' => '122422713a9310f3430021279015b727b0292038',
+    'hash' => '2af024f034c81089a679f2f13d19ba8ea84b3ae2',
     'flavor' => 'woocommerce',
     'flavor_definition' => [
         'id' => 'woocommerce',
@@ -72,6 +72,30 @@ return [
             'WPMCP\\Integrations\\Support\\Undo_Points',
         ],
         'WPMCP\\Modules\\Cmb2\\Value\\Cmb2_Secret_Policy' => [],
+        'WPMCP\\Modules\\Crocoblock\\Adapter\\Wp_Definition_Store' => [],
+        'WPMCP\\Modules\\Crocoblock\\Adapter\\Wp_Filter_Store' => [],
+        'WPMCP\\Modules\\Crocoblock\\Adapter\\Wp_Value_Store' => [],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\Definition_Service' => [
+            'WPMCP\\Modules\\Crocoblock\\Adapter\\Definition_Store',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\Filter_Service' => [
+            'WPMCP\\Modules\\Crocoblock\\Adapter\\Filter_Store',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\JetEngine_Ops' => [
+            'WPMCP\\Modules\\Crocoblock\\Ops\\Definition_Service',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\JetEngine_Values_Ops' => [
+            'WPMCP\\Modules\\Crocoblock\\Ops\\Value_Service',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\JetSmartFilters_Ops' => [
+            'WPMCP\\Modules\\Crocoblock\\Ops\\Filter_Service',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Ops\\Value_Service' => [
+            'WPMCP\\Modules\\Crocoblock\\Adapter\\Value_Store',
+        ],
+        'WPMCP\\Modules\\Crocoblock\\Snapshots\\Filter_Create_Restorer' => [
+            'WPMCP\\Modules\\Crocoblock\\Adapter\\Filter_Store',
+        ],
         'WPMCP\\Modules\\Site_Gate_Settings\\Adapter\\Cmp_Store' => [
             'WPMCP\\Modules\\Site_Gate_Settings\\Adapter\\Field_Rules',
         ],

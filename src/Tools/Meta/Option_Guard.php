@@ -19,6 +19,7 @@ if (! defined('ABSPATH')) {
  * plugin set, wp_user_roles corrupting the capability system). Sites can
  * extend it via the wpmcp_option_denylist filter; there is deliberately no
  * way to shrink it from outside, since that would defeat the guard.
+ * @api pro
  */
 class Option_Guard
 {
@@ -106,6 +107,14 @@ class Option_Guard
         // Forced-rollback approvals (wpmcp-pro#225, Rollback_Approval):
         // writing one would let an agent approve its own forced rollback.
         'wpmcp_rollback_approval',
+        // Person approvals for money and closing actions (wpmcp-pro#369,
+        // Person_Confirmation): writing one would let an agent approve its
+        // own order completion or refund.
+        'wpmcp_person_approval',
+        // Which plugins and themes WPMCP installed (wpmcp-pro#370,
+        // Package_Origin): deleting a record would let an agent activate
+        // what it installed without the install-activation opt-in.
+        'wpmcp_pkg_origin',
         // The Pro chat approval signing secret (wpmcp-pro#292,
         // Approval_Gate::SECRET_OPTION). The 'secret' pattern already covers
         // it, but a site trimming the filterable patterns must not make it
@@ -139,6 +148,7 @@ class Option_Guard
      * Whether the generic option tools must refuse to write $name, whatever
      * the filterable denylist says: every denylisted name, plus the
      * governance state in WRITE_LOCKED_PREFIXES.
+     * @api pro
      */
     public static function is_write_locked(string $name): bool
     {
@@ -155,6 +165,7 @@ class Option_Guard
         return false;
     }
 
+    /** @api pro */
     public static function is_denylisted(string $name): bool
     {
         // Folded like every other comparison below, so a padded or
@@ -207,6 +218,7 @@ class Option_Guard
      * else, a control character, a non-ASCII letter or an invisible format
      * character, can match a different row than it appears to under the
      * database collation, so the generic option tools refuse it.
+     * @api pro
      */
     public static function is_plain_name(string $name): bool
     {

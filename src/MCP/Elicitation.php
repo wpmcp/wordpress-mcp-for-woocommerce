@@ -45,6 +45,14 @@ if (! defined('ABSPATH')) {
  * either: a client running with permission prompts skipped can accept the
  * question without asking anyone, so those refusals are reported and only
  * confirm:true in the call's own arguments satisfies them.
+ *
+ * Money and closing actions are the exception both ways (wpmcp-pro#369):
+ * their gate (Safety\Person_Confirmation) takes no confirm argument at
+ * all, so the person is asked even when the agent passed confirm:true, and
+ * a client that cannot ask gets a wp-admin approval request instead. The
+ * transport tells that gate whether it can ask and whether the person
+ * accepted this exact call; an answer bound by requestState is the only
+ * way a client turns it into consent.
  */
 final class Elicitation
 {
@@ -101,6 +109,13 @@ final class Elicitation
             return $outcome->elicitable();
         }
         if (is_wp_error($outcome)) {
+            // A run-plan step's refusal (wordpress-mcp#1700): asking and
+            // re-running would repeat the plan's earlier steps, and a
+            // person's yes to the plan is not one to its step.
+            $data = $outcome->get_error_data();
+            if (is_array($data) && isset($data['plan_step'])) {
+                return false;
+            }
             return in_array($outcome->get_error_code(), self::REFUSAL_CODES, true);
         }
         if (is_array($outcome) && isset($outcome['error']) && is_array($outcome['error'])) {

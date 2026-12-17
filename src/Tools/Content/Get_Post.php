@@ -31,8 +31,12 @@ class Get_Post
 
         $meta_raw = get_post_meta($post->ID);
         $meta     = [];
+        $readable = Content_Guard::readable_meta_keys($post);
         foreach ((array) $meta_raw as $key => $values) {
             if ('_' === substr((string) $key, 0, 1) || is_protected_meta((string) $key, 'post') || Code_Posts::is_code_meta((string) $post->post_type, (string) $key)) {
+                continue;
+            }
+            if (null !== $readable && ! isset($readable[ (string) $key ])) {
                 continue;
             }
             $meta[ $key ] = 1 === count($values) ? maybe_unserialize($values[0]) : array_map('maybe_unserialize', $values);
@@ -65,7 +69,9 @@ class Get_Post
             'parent'         => (int) $post->post_parent,
             'permalink'      => (string) get_permalink($post->ID),
             'terms'          => $terms,
-            'meta'           => $meta,
+            // A withheld post's custom fields are withheld with it, as
+            // get-post-meta refuses the same post.
+            'meta'           => $hidden ? [] : $meta,
             'featured_image' => $thumbnail_id ? ['id' => $thumbnail_id, 'url' => (string) wp_get_attachment_image_url($thumbnail_id, 'full')] : null,
             'is_elementor'   => 'builder' === get_post_meta($post->ID, '_elementor_edit_mode', true),
         ];

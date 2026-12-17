@@ -71,6 +71,8 @@ class Endpoints
 {
     public const REST_NAMESPACE = 'wpmcp/v1';
 
+    private const MAX_REGISTRATION_BODY_BYTES = 16384;
+
     public function register(): void
     {
         if (! OAuth_Config::is_enabled()) {
@@ -88,6 +90,8 @@ class Endpoints
             ]);
             return;
         }
+
+        add_filter('rest_pre_dispatch', [self::class, 'limit_registration_body'], 1, 3);
 
         register_rest_route(self::REST_NAMESPACE, '/oauth/register', [
             'methods'             => 'POST',
@@ -244,10 +248,42 @@ class Endpoints
      */
     private static function home_is(string $host, string $path): bool
     {
-        $home = (array) wp_parse_url(home_url());
+        // Host and port, as multisite stores the domain (wpmcp-pro#711).
+        return Network_Sites::host_of(home_url()) === strtolower($host)
+            && '/' . trim((string) wp_parse_url(home_url(), PHP_URL_PATH), '/') === '/' . trim($path, '/');
+    }
 
-        return strtolower((string) ($home['host'] ?? '')) === strtolower($host)
-            && '/' . trim((string) ($home['path'] ?? ''), '/') === '/' . trim($path, '/');
+    /**
+     * rest_pre_dispatch: WordPress parses a JSON body during parameter
+     * validation (has_valid_params), before the route callback runs, so the
+     * 16 KB cap on POST /oauth/register is enforced here, ahead of that
+     * decode (wpmcp-pro#520). An earlier result is kept; other routes and
+     * methods pass through untouched.
+     *
+     * @param mixed $result  Existing dispatch result.
+     * @param mixed $server  The REST server (unused).
+     * @param mixed $request The request being dispatched.
+     */
+    public static function limit_registration_body(mixed $result, mixed $server, mixed $request): mixed
+    {
+        unset($server);
+        if (null !== $result || ! $request instanceof \WP_REST_Request || 'POST' !== $request->get_method()) {
+            return $result;
+        }
+        if (0 !== strcasecmp('/' . self::REST_NAMESPACE . '/oauth/register', $request->get_route()) || ! OAuth_Config::is_enabled()) {
+            return $result;
+        }
+
+        return self::registration_size_error($request);
+    }
+
+    private static function registration_size_error(\WP_REST_Request $request): ?\WP_REST_Response
+    {
+        if (strlen($request->get_body()) <= self::MAX_REGISTRATION_BODY_BYTES) {
+            return null;
+        }
+
+        return self::error_response(new \WP_Error('invalid_client_metadata', 'The registration request body must be at most 16 KB.'), 400);
     }
 
     /**
@@ -286,6 +322,13 @@ class Endpoints
 
     public function register_client(\WP_REST_Request $request): \WP_REST_Response
     {
+        // Over REST the cap already ran in limit_registration_body(), before
+        // WordPress decoded the body; kept here for direct callers.
+        $error = self::registration_size_error($request);
+        if (null !== $error) {
+            return $error;
+        }
+
         $result = Client_Registration::register($request->get_params(), self::client_key());
 
         if (is_wp_error($result)) {
@@ -430,10 +473,43 @@ class Endpoints
         return untrailingslashit(home_url());
     }
 
-    /** Caller identity key for the DCR rate limiter: remote IP, matching Rate_Limiter's anonymous-caller convention. */
+    /**
+     * Caller identity key for the DCR rate limiter. The socket address by
+     * default, so a client-supplied header cannot choose its own budget.
+     * A site whose proxy rewrites every connection to one address can name
+     * one $_SERVER key with wpmcp_oauth_client_ip_header (for example
+     * HTTP_CF_CONNECTING_IP). That value is used only when it is a single
+     * valid IP. A missing filter, a bad name, or a value that is not an IP
+     * leaves the key on REMOTE_ADDR.
+     */
     private static function client_key(): string
     {
-        $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
-        return 'ip:' . $ip;
+        $header_ip = self::proxy_header_ip();
+        $remote = self::server_ip('REMOTE_ADDR');
+        $ip = '' !== $header_ip ? $header_ip : $remote;
+
+        return 'ip:' . ('' !== $ip ? $ip : 'unknown');
+    }
+
+    /** The opt-in proxy header when it names one valid IP, otherwise nothing. */
+    private static function proxy_header_ip(): string
+    {
+        $name = apply_filters('wpmcp_oauth_client_ip_header', '');
+        if (! is_string($name) || 1 !== preg_match('/\AHTTP_[A-Z0-9_]+\z/', $name)) {
+            return '';
+        }
+
+        return self::server_ip($name);
+    }
+
+    /** $_SERVER[$key] when it is a string holding one valid IP, otherwise nothing. */
+    private static function server_ip(string $key): string
+    {
+        if (! isset($_SERVER[ $key ]) || ! is_string($_SERVER[ $key ])) {
+            return '';
+        }
+        $ip = filter_var(wp_unslash($_SERVER[ $key ]), FILTER_VALIDATE_IP);
+
+        return is_string($ip) ? $ip : '';
     }
 }

@@ -42,18 +42,23 @@ if (! defined('ABSPATH')) {
  * ability and (b) not in the curated core set; tools belonging to other
  * plugins/servers pass through untouched, as do entries whose name cannot
  * be read.
+ * @api pro
  */
 class Tool_Exposure
 {
+    /** @api pro */
     public const OPTION = 'wpmcp_tool_exposure_mode';
 
+    /** @api pro */
     public const MODE_FULL    = 'full';
+    /** @api pro */
     public const MODE_COMPACT = 'compact';
 
     /**
      * The dispatcher meta-tools. Always exposed in compact mode - without
      * them the collapsed surface would be unnavigable - so the curation
      * filter below can add to the core set but never remove these.
+     * @api pro
      */
     public const META_ABILITIES = [
         'wpmcp/list-tools',
@@ -62,8 +67,13 @@ class Tool_Exposure
     ];
 
     /**
-     * The full compact-mode surface: the meta-tools plus the connection
-     * basics an agent needs to orient itself before discovering the rest.
+     * The full compact-mode surface: the meta-tools, the connection basics
+     * an agent needs to orient itself before discovering the rest, and the
+     * read-only search and fetch pair that ChatGPT's connector mode and deep
+     * research look for by name (wpmcp-pro#240, owner decision 2026-12-16,
+     * #1094). The wpmcp_compact_exposed_abilities filter can drop any of the
+     * last four.
+     * @api pro
      */
     public const COMPACT_CORE = [
         'wpmcp/list-tools',
@@ -71,10 +81,27 @@ class Tool_Exposure
         'wpmcp/call-tool',
         'wpmcp/get-connection-info',
         'wpmcp/get-site-context',
+        'wpmcp/search',
+        'wpmcp/fetch',
+    ];
+
+    /**
+     * The only tools advertised without the wpmcp- prefix (wpmcp-pro#240,
+     * owner decision 2026-12-16): ChatGPT's read-and-fetch connector mode
+     * and deep research look for tools named exactly `search` and `fetch`.
+     * The abilities keep their wpmcp/ names, so registration, governance,
+     * call-tool and the manifest are unchanged; only the MCP tool name
+     * differs. An explicit list: every other ability keeps the prefix.
+     * @api pro
+     */
+    public const UNPREFIXED_TOOL_NAMES = [
+        'wpmcp/search' => 'search',
+        'wpmcp/fetch'  => 'fetch',
     ];
 
     /**
      * Resolve the exposure mode for the current request.
+     * @api pro
      */
     public function mode(): string
     {
@@ -97,6 +124,7 @@ class Tool_Exposure
         return $this->valid(is_string($filtered) ? $filtered : '') ?? self::MODE_FULL;
     }
 
+    /** @api pro */
     public function is_compact(): bool
     {
         return self::MODE_COMPACT === $this->mode();
@@ -105,13 +133,14 @@ class Tool_Exposure
     /**
      * The curated set of ability names advertised in compact mode. The
      * wpmcp_compact_exposed_abilities filter can widen (or trim the
-     * connection basics from) this set, but the meta-tools are always
+     * connection basics, search and fetch from) this set, but the meta-tools are always
      * force-included: exposure without a dispatcher is a dead surface.
      *
      * This is an exposure list, not a permission decision - see the class
      * docblock.
      *
      * @return string[] ability names (e.g. 'wpmcp/call-tool').
+     * @api pro
      */
     public function compact_exposed(): array
     {
@@ -136,6 +165,7 @@ class Tool_Exposure
      * @param mixed $tools  Array of tool DTOs (or anything else, passed through).
      * @param mixed $server The McpServer instance (unused).
      * @return mixed
+     * @api pro
      */
     public function filter_tools_list($tools, $server = null)
     {
@@ -161,10 +191,26 @@ class Tool_Exposure
     /**
      * An ability name as the adapter advertises it: MCP tool names cannot
      * contain '/', which the adapter's sanitizer replaces with '-'.
+     * @api pro
      */
     public static function tool_name(string $ability_name): string
     {
-        return str_replace('/', '-', $ability_name);
+        return self::UNPREFIXED_TOOL_NAMES[ $ability_name ] ?? str_replace('/', '-', $ability_name);
+    }
+
+    /**
+     * Callback for the adapter's mcp_adapter_tool_name filter: the HTTP
+     * route advertises the two UNPREFIXED_TOOL_NAMES under their bare names,
+     * as tool_name() does for stdio. Every other name passes through.
+     *
+     * @param mixed $name    The sanitized tool name.
+     * @param mixed $ability The source ability.
+     * @api pro
+     */
+    public static function filter_tool_name(mixed $name, mixed $ability = null): mixed
+    {
+        $ability_name = is_object($ability) && method_exists($ability, 'get_name') ? $ability->get_name() : null;
+        return is_string($ability_name) && isset(self::UNPREFIXED_TOOL_NAMES[ $ability_name ]) ? self::UNPREFIXED_TOOL_NAMES[ $ability_name ] : $name;
     }
 
     /** @return array<string, true> sanitized tool names of every wpmcp-registered ability. */

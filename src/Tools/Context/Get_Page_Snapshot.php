@@ -104,6 +104,7 @@ class Get_Page_Snapshot
     private const CORE_KEYS = [
         'post_id', 'builder', 'content_coverage', 'structure',
         'outline', 'media', 'links', 'seo_lite', 'truncated', 'sections',
+        'elementor', 'elementor_tree', 'warnings',
     ];
 
     /** Heavy sections that only render when explicitly requested. */
@@ -119,6 +120,9 @@ class Get_Page_Snapshot
      * word_count does not.
      */
     private const CONTENT_SECTIONS = ['outline', 'media', 'links', 'seo_lite', 'structure.word_count'];
+
+    /** Sections an Elementor page has read from its stored tree (Elementor_Snapshot_Walk). */
+    private const ELEMENTOR_MEASURED = ['outline', 'media', 'links', 'seo_lite', 'structure.word_count'];
 
     public function handle(array $args): array
     {
@@ -171,9 +175,34 @@ class Get_Page_Snapshot
         // NOTHING reads the stored body: not the extractor, not the block
         // parser, not the builder tree, not the token regexes.
         $locked  = post_password_required($post) && ! current_user_can('edit_post', $post_id);
-        $extract = $locked ? self::empty_extract($post_id) : Content_Extractor::extract($post_id);
+        // post_content only: content_coverage below reports what a builder
+        // page's post_content does and does not measure, and the builder
+        // outline is read from the builder's own data (issue #447).
+        $extract = $locked ? self::empty_extract($post_id) : Content_Extractor::extract($post_id, false);
 
-        $coverage  = $this->content_coverage($builder, $locked, $extract);
+        // Elementor keeps the page body in _elementor_data, so the sections
+        // Elementor_Snapshot_Walk can read come from that tree instead of
+        // leftover post_content (wpmcp-pro#20). Coverage is judged on the
+        // post_content extract first, so stale_post_content still says
+        // whether leftover markup exists.
+        $tree     = null;
+        $measured = [];
+        if ('elementor' === $builder && ! $locked) {
+            $tree = $this->builder_tree_raw($post_id, $builder);
+            $tree = is_string($tree) ? json_decode($tree, true) : $tree;
+            $tree = is_array($tree) ? $tree : [];
+            $measured = self::ELEMENTOR_MEASURED;
+        }
+        $coverage = $this->content_coverage($builder, $locked, $extract, $measured);
+        if (null !== $tree) {
+            $elements            = Elementor_Snapshot_Walk::elements($tree);
+            $extract['headings'] = Elementor_Snapshot_Walk::headings($elements);
+            $extract['images']   = Elementor_Snapshot_Walk::images($elements);
+            $extract['links']    = Elementor_Snapshot_Walk::links($elements, (string) wp_parse_url(home_url(), PHP_URL_HOST));
+            $extract['word_count'] = Elementor_Snapshot_Walk::word_count($elements);
+        }
+        $from_tree = static fn (string $section): bool => in_array($section, $measured, true);
+
         $truncated = false;
         $headings  = $this->cap($extract['headings'], $truncated);
         $links     = $this->cap($extract['links'], $truncated);
@@ -188,7 +217,7 @@ class Get_Page_Snapshot
                 fn (array $h): array => [
                     'level' => (int) $h['level'],
                     'text'  => $this->clip((string) $h['text'], self::MAX_TEXT),
-                ],
+                ] + ($from_tree('outline') ? self::element_id_of($h) : []),
                 $headings
             ),
             'media'            => [
@@ -198,7 +227,7 @@ class Get_Page_Snapshot
                         'src'      => $this->clip((string) ($i['src'] ?? ''), self::MAX_URL),
                         'alt'      => $this->clip((string) ($i['alt'] ?? ''), self::MAX_TEXT),
                         'location' => (string) ($i['location'] ?? ''),
-                    ],
+                    ] + ($from_tree('media') ? self::element_id_of($i) : []),
                     $images
                 ),
             ],
@@ -211,13 +240,38 @@ class Get_Page_Snapshot
                         'url'      => $this->clip((string) ($l['url'] ?? ''), self::MAX_URL),
                         'text'     => $this->clip((string) ($l['text'] ?? ''), self::MAX_TEXT),
                         'internal' => ! empty($l['internal']),
-                    ],
+                    ] + ($from_tree('links') ? self::element_id_of($l) : []),
                     $links
                 ),
             ],
             'seo_lite'         => $this->seo_lite($post, $extract),
             'truncated'        => $truncated,
         ];
+
+        // Elementor pages: the hash Pro's guarded tree writes take as
+        // expected_hash, the same formula as get-elementor-data (sha256 over
+        // the raw _elementor_data meta), so a snapshot chains straight into
+        // a write (wpmcp-pro#452). Not for a withheld body.
+        if ('elementor' === $builder && ! $locked) {
+            $snapshot['elementor'] = ['data_hash' => self::elementor_data_hash($post_id)];
+
+            // Summary page tree, settings left out, cut at its own byte
+            // budget with the left-out count (wpmcp-pro#460).
+            if (is_array($tree)) {
+                $snapshot['elementor_tree'] = Elementor_Tree_Summary::summarize($tree);
+                $truncated                  = $truncated || $snapshot['elementor_tree']['truncated'];
+            }
+
+            // Widgets that cannot render here (wpmcp-pro#457). "In this
+            // request": a plugin may register a widget only on the pages
+            // that render it, so absence now is not proof it never renders.
+            $manager = self::elementor_widgets_manager();
+            if (is_array($tree) && null !== $manager) {
+                $warnings = [];
+                $this->collect_widget_warnings($tree, $manager, $warnings);
+                $snapshot['warnings'] = $this->cap($warnings, $truncated);
+            }
+        }
 
         foreach ($heavy as $section) {
             $snapshot[$section] = 'global_tokens' === $section
@@ -308,10 +362,11 @@ class Get_Page_Snapshot
      * tell "no images on this page" apart from "images not extractable from
      * this storage".
      *
-     * @param array<string,mixed> $extract
+     * @param array<string,mixed> $extract  The post_content extract.
+     * @param list<string>        $measured Sections read from the builder's own data instead.
      * @return array<string,mixed>
      */
-    private function content_coverage(string $builder, bool $locked, array $extract): array
+    private function content_coverage(string $builder, bool $locked, array $extract, array $measured = []): array
     {
         if ($locked) {
             return [
@@ -332,6 +387,19 @@ class Get_Page_Snapshot
         // reported as stale rather than as measurements.
         if (in_array($builder, self::OFF_CONTENT_BUILDERS, true)) {
             $stale = [] !== $extract['headings'] || [] !== $extract['images'] || [] !== $extract['links'] || 0 < (int) $extract['word_count'];
+
+            // Elementor: the sections were read from the stored tree
+            // (wpmcp-pro#447, #449, #450), so leftover post_content no longer
+            // feeds them; stale_post_content still says whether it exists.
+            if ([] !== $measured) {
+                return [
+                    'source'             => 'elementor_data',
+                    'complete'           => false,
+                    'unmeasured'         => array_values(array_diff(self::CONTENT_SECTIONS, $measured)),
+                    'stale_post_content' => $stale,
+                    'note'               => 'Read from the stored Elementor data (_elementor_data), core and atomic widgets only: copy, images and links a third-party widget renders are not counted.',
+                ];
+            }
 
             return [
                 'source'             => 'post_content',
@@ -412,7 +480,29 @@ class Get_Page_Snapshot
         ];
     }
 
+    /**
+     * The element id a row read from a builder tree carries.
+     *
+     * @param array<array-key,mixed> $row
+     * @return array{element_id?:string}
+     */
+    private static function element_id_of(array $row): array
+    {
+        return is_string($row['element_id'] ?? null) ? ['element_id' => $row['element_id']] : [];
+    }
+
     /** The shape Content_Extractor returns for an unreadable body. */
+    /** sha256 over the raw `_elementor_data` meta, as Pro Element_Tree::data_hash() computes it. */
+    private static function elementor_data_hash(int $post_id): string
+    {
+        $raw = get_post_meta($post_id, '_elementor_data', true);
+        if (is_array($raw)) {
+            $raw = (string) wp_json_encode($raw);
+        }
+        return hash('sha256', is_string($raw) ? $raw : '');
+    }
+
+    /** @return array<string,mixed> */
     private static function empty_extract(int $post_id): array
     {
         return [
@@ -565,6 +655,10 @@ class Get_Page_Snapshot
             return [
                 'theme_presets'   => new \stdClass(),
                 'builder_globals' => new \stdClass(),
+                'classes'         => new \stdClass(),
+                'variables'       => new \stdClass(),
+                'hard_coded'      => [],
+                'hard_coded_count' => 0,
                 'has_theme_json'  => function_exists('wp_theme_has_theme_json') ? (bool) wp_theme_has_theme_json() : null,
                 'note'            => 'The post is password protected, so its stored content was not read.',
             ];
@@ -617,11 +711,31 @@ class Get_Page_Snapshot
             }
         }
 
-        // Both are maps of group => slugs; an empty PHP array would encode
-        // as a JSON list, so send an empty object instead (issue #735).
+        // Elementor 4: global class ids (settings.classes) and global
+        // variable ids (e-gv-, in props and styles), each with the elements
+        // that use them (wpmcp-pro#453).
+        $classes    = [];
+        $variables  = [];
+        $hard_coded = [];
+        if ('elementor' === $builder) {
+            $tree = $this->builder_tree_raw($post->ID, $builder);
+            $tree = is_string($tree) ? json_decode($tree, true) : $tree;
+            if (is_array($tree)) {
+                $this->collect_v4_tokens($tree, $classes, $variables);
+                // Colours and fonts set as literals, not kit globals (wpmcp-pro#455).
+                $hard_coded = Elementor_Token_Scan::hard_coded(Elementor_Snapshot_Walk::elements($tree));
+            }
+        }
+
+        // All are maps of group or id => list; an empty PHP array would
+        // encode as a JSON list, so send an empty object instead (issue #735).
         return [
             'theme_presets'    => [] === $presets ? new \stdClass() : $presets,
             'builder_globals'  => [] === $globals ? new \stdClass() : $globals,
+            'classes'          => [] === $classes ? new \stdClass() : $classes,
+            'variables'        => [] === $variables ? new \stdClass() : $variables,
+            'hard_coded'       => array_slice($hard_coded, 0, self::MAX_ITEMS),
+            'hard_coded_count' => count($hard_coded),
             'has_theme_json'   => function_exists('wp_theme_has_theme_json') ? (bool) wp_theme_has_theme_json() : null,
             'note'             => '',
         ];
@@ -636,6 +750,106 @@ class Get_Page_Snapshot
      *
      * @return array<string,mixed>
      */
+    /**
+     * Global class and variable references in an Elementor 4 tree. A class
+     * id in settings.classes that names one of the element's own styles is a
+     * local style, not a global class.
+     *
+     * @param array<array-key, mixed>       $elements
+     * @param array<string, list<string>>   $classes
+     * @param array<string, list<string>>   $variables
+     */
+    private function collect_v4_tokens(array $elements, array &$classes, array &$variables): void
+    {
+        foreach ($elements as $element) {
+            if (! is_array($element)) {
+                continue;
+            }
+            $id       = is_string($element['id'] ?? null) ? $element['id'] : '';
+            $settings = is_array($element['settings'] ?? null) ? $element['settings'] : [];
+            $styles   = is_array($element['styles'] ?? null) ? $element['styles'] : [];
+            $prop     = is_array($settings['classes'] ?? null) ? $settings['classes'] : [];
+            $listed   = $prop['value'] ?? [];
+            foreach (is_array($listed) ? $listed : [] as $class) {
+                if (is_string($class) && '' !== $class && ! array_key_exists($class, $styles)) {
+                    self::add_token_use($classes, $class, $id);
+                }
+            }
+            $own = ['settings' => $settings, 'styles' => $styles];
+            array_walk_recursive($own, static function ($value) use (&$variables, $id): void {
+                if (is_string($value) && 1 === preg_match('/^e-gv-[a-z0-9]+$/i', $value)) {
+                    self::add_token_use($variables, $value, $id);
+                }
+            });
+            if (is_array($element['elements'] ?? null)) {
+                $this->collect_v4_tokens($element['elements'], $classes, $variables);
+            }
+        }
+    }
+
+    /**
+     * Elementor's widgets manager, without naming an Elementor class: this
+     * file ships in builds that prune the Elementor tool folder (the
+     * WooCommerce flavor), so it reaches Elementor only through calls.
+     */
+    private static function elementor_widgets_manager(): ?object
+    {
+        $instance = ['\\Elementor\\Plugin', 'instance'];
+        if (! class_exists('\\Elementor\\Plugin') || ! is_callable($instance)) {
+            return null;
+        }
+        $plugin  = $instance();
+        $manager = is_object($plugin) && isset($plugin->widgets_manager) ? $plugin->widgets_manager : null;
+        return is_object($manager) && method_exists($manager, 'get_widget_types') ? $manager : null;
+    }
+
+    /**
+     * @param array<array-key, mixed>                                                            $elements
+     * @param list<array{code: string, element_id: string, widget_type: string, message: string}> $warnings
+     */
+    private function collect_widget_warnings(array $elements, object $manager, array &$warnings): void
+    {
+        foreach ($elements as $element) {
+            if (! is_array($element)) {
+                continue;
+            }
+            $type = $element['widgetType'] ?? null;
+            if ('widget' === ($element['elType'] ?? null) && is_string($type) && '' !== $type) {
+                $lookup = [$manager, 'get_widget_types'];
+                $widget = is_callable($lookup) ? $lookup($type) : null;
+                $id     = is_string($element['id'] ?? null) ? $element['id'] : '';
+                if (! is_object($widget)) {
+                    $warnings[] = [
+                        'code'        => 'widget_not_registered_in_this_request',
+                        'element_id'  => $id,
+                        'widget_type' => $this->clip($type, self::MAX_TEXT),
+                        'message'     => 'No widget of this type is registered in this request, so Elementor would skip it here; its plugin may be inactive or may register it only on the pages that render it.',
+                    ];
+                } elseif (str_starts_with(get_class($widget), 'Elementor\\Modules\\Promotions\\')) {
+                    // The same rule as Widget_View::is_promotion().
+                    $warnings[] = [
+                        'code'        => 'widget_requires_missing_plugin',
+                        'element_id'  => $id,
+                        'widget_type' => $this->clip($type, self::MAX_TEXT),
+                        'message'     => 'This is a placeholder for a widget from a plugin that is not active (usually Elementor Pro); it does not render.',
+                    ];
+                }
+            }
+            if (is_array($element['elements'] ?? null)) {
+                $this->collect_widget_warnings($element['elements'], $manager, $warnings);
+            }
+        }
+    }
+
+    /** @param array<string, list<string>> $map */
+    private static function add_token_use(array &$map, string $token, string $element_id): void
+    {
+        $map[ $token ] ??= [];
+        if ('' !== $element_id && ! in_array($element_id, $map[ $token ], true)) {
+            $map[ $token ][] = $element_id;
+        }
+    }
+
     private function responsive_overrides(int $post_id, string $builder, bool $locked = false): array
     {
         if ($locked) {

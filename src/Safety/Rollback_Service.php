@@ -23,6 +23,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
+/** @api pro */
 class Rollback_Service
 {
     /**
@@ -62,35 +63,92 @@ class Rollback_Service
      */
     private static array $trashed = [];
 
-    /** Refusal code: the operation was made by someone the caller may not undo for. */
+    /**
+     * Refusal code: the operation was made by someone the caller may not undo for.
+     *
+     * @api pro
+     */
     public const REFUSED_NOT_OWNER = 'rollback_not_owner';
 
-    /** Refusal code: undoing the operation takes a capability the caller lacks. */
+    /**
+     * Refusal code: undoing the operation takes a capability the caller lacks.
+     *
+     * @api pro
+     */
     public const REFUSED_CAPABILITY = 'rollback_capability_required';
 
     /**
      * Codes of the refusals a rollback-operation reports as restored:false
      * with a warning (wpmcp-pro#311): the result carries the code as
      * refusal_code, and a preview reports the same code.
+     * @api pro
      */
     public const REFUSED_ALREADY_UNDONE = 'rollback_already_undone';
+
+    /**
+     * Snapshot data key of a global class write's linked page undo points
+     * (wpmcp-pro#494). The same string as Global_Classes_Store::LINKED_KEY:
+     * the safety core never names an Elementor tool class, since not every
+     * release flavor ships one (the flavor class guard).
+     */
+    private const LINKED_OPERATIONS_KEY = 'linked_operations';
+
+    /**
+     * Snapshot data key of the same page undo points as operation id =>
+     * post id, the pages the write changed (wpmcp-pro#765). The same string
+     * as Global_Classes_Store::LINKED_POSTS_KEY.
+     */
+    private const LINKED_POSTS_KEY = 'linked_posts';
+    /** @api pro */
     public const REFUSED_ERASED         = 'rollback_snapshot_erased';
+    /** @api pro */
     public const REFUSED_POST           = 'rollback_post_refused';
+    /** @api pro */
     public const REFUSED_BUDDYPRESS     = 'rollback_buddypress_refused';
+    /** @api pro */
     public const REFUSED_BBPRESS        = 'rollback_bbpress_refused';
+    /** @api pro */
     public const REFUSED_CRM            = 'rollback_crm_refused';
+    /** @api pro */
     public const REFUSED_AMELIA         = 'rollback_amelia_refused';
+    /** @api pro */
     public const REFUSED_CREATION       = 'rollback_creation_refused';
+    /** @api pro */
     public const REFUSED_THEME_PAIR     = 'rollback_theme_pair_broken';
-    /** The file write's file cannot be put back: no usable path, a protected file or symlink, or its backup is gone. */
+    /**
+     * The file write's file cannot be put back: no usable path, a protected file or symlink, or its backup is gone.
+     *
+     * @api pro
+     */
     public const REFUSED_FILE = 'rollback_file_refused';
-    /** A post the creation made is no longer the post it made (published or dated since, or a reclaimed id). */
+    /**
+     * A post the creation made is no longer the post it made (published or dated since, or a reclaimed id).
+     *
+     * @api pro
+     */
     public const REFUSED_CREATION_CHANGED = 'rollback_creation_changed';
-    /** The other half of a theme switch pair was undone by another request while this undo ran. */
+    /**
+     * The other half of a theme switch pair was undone by another request while this undo ran.
+     *
+     * @api pro
+     */
     public const REFUSED_THEME_PAIR_TAKEN = 'rollback_theme_pair_taken';
-    /** A file write's restore was attempted and kept by its own checks (issue #602): nothing changed. */
+    /**
+     * A FunnelKit A/B experiment is not as the write left it (changed or deleted since, or its snapshot is unreadable): nothing changed, the undo point stays live (wordpress-mcp#1652).
+     * @api pro
+     */
+    public const REFUSED_EXPERIMENT_CHANGED = 'rollback_experiment_changed';
+    /**
+     * A file write's restore was attempted and kept by its own checks (issue #602): nothing changed.
+     *
+     * @api pro
+     */
     public const FAILED_FILE = 'rollback_file_not_restored';
-    /** A creation's post could not be removed, trashed or deactivated during the restore. */
+    /**
+     * A creation's post could not be removed, trashed or deactivated during the restore.
+     *
+     * @api pro
+     */
     public const FAILED_CREATION = 'rollback_creation_not_removed';
 
     /** The error code WordPress gives a tool call that throws a plain Mutation_Failed (MCP\Registrar::exception_error()). */
@@ -136,6 +194,15 @@ class Rollback_Service
      * @var array<int, array<string, mixed>>
      */
     private static array $skipped = [];
+
+    /**
+     * The pages the most recent undo of a global class write could not put
+     * back because their linked undo points were pruned (wpmcp-pro#765), so
+     * rollback-operation reports a partial restore naming them.
+     *
+     * @var array<int, int>
+     */
+    private static array $pages_not_restored = [];
 
     /**
      * The recovery session of the most recent forced undo, null when none
@@ -186,6 +253,7 @@ class Rollback_Service
      * Return and clear the recovery session of the most recent forced undo.
      *
      * @return array{session_id: string, operations: array<string, string>, legacy?: array<int, string>, labels?: array<string, string>, verified?: bool, verified_count?: int, unverified?: array<string, array<int, string>>, via?: string}|null
+     * @api pro
      */
     public static function take_recovery(): ?array
     {
@@ -340,6 +408,7 @@ class Rollback_Service
      * not a plain success (see $outcome). Empty otherwise.
      *
      * @return array<string, mixed>
+     * @api pro
      */
     public static function take_outcome(): array
     {
@@ -354,6 +423,7 @@ class Rollback_Service
      * applied).
      *
      * @return array{rows_restored: int, rows_skipped: int}
+     * @api pro
      */
     public static function take_session_counts(): array
     {
@@ -550,23 +620,134 @@ class Rollback_Service
     }
 
     /**
+     * The page undo points a global class write linked (wpmcp-pro#494), in
+     * any state. A linked id with no row (a page Elementor left unchanged,
+     * whose undo point was removed) is skipped.
+     *
+     * @param array<array-key, mixed> $row
+     * @return array<int, array<string, mixed>>
+     */
+    private static function linked_rows(array $row): array
+    {
+        $snapshot = is_array($row['snapshot'] ?? null) ? $row['snapshot'] : [];
+        if ('elementor_global_classes' !== ($snapshot['object_type'] ?? null)) {
+            return [];
+        }
+        $data = is_array($snapshot['data'] ?? null) ? $snapshot['data'] : [];
+        $ids  = is_array($data[ self::LINKED_OPERATIONS_KEY ] ?? null) ? $data[ self::LINKED_OPERATIONS_KEY ] : [];
+        $out  = [];
+        foreach ($ids as $id) {
+            $linked = is_string($id) && '' !== $id ? Snapshot_Store::get_by_operation($id) : null;
+            if (is_array($linked) && is_array($linked['snapshot'] ?? null) && 'post' === ($linked['snapshot']['object_type'] ?? null)) {
+                /** @var array<string, mixed> $linked */
+                $out[] = $linked;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The pages a global class write changed whose linked undo point is no
+     * longer there (wpmcp-pro#765): the history cap pruned it, so an undo
+     * brings the class back without that page's references. Only rows that
+     * record their pages (LINKED_POSTS_KEY) can say; others list none.
+     *
+     * @param array<array-key, mixed> $row
+     * @return array<int, int> post ids
+     */
+    private static function pages_without_undo_point(array $row): array
+    {
+        $snapshot = is_array($row['snapshot'] ?? null) ? $row['snapshot'] : [];
+        if ('elementor_global_classes' !== ($snapshot['object_type'] ?? null)) {
+            return [];
+        }
+        $data  = is_array($snapshot['data'] ?? null) ? $snapshot['data'] : [];
+        $pages = is_array($data[ self::LINKED_POSTS_KEY ] ?? null) ? $data[ self::LINKED_POSTS_KEY ] : [];
+        $lost  = [];
+        foreach ($pages as $page_operation => $post_id) {
+            if (is_string($page_operation) && '' !== $page_operation && null === Snapshot_Store::get_by_operation($page_operation)) {
+                $lost[] = self::int_of($post_id);
+            }
+        }
+        sort($lost);
+
+        return $lost;
+    }
+
+    /**
+     * Report the pages a restored global class write could not put back
+     * (wpmcp-pro#765): a warning naming them, and the list rollback-operation
+     * returns as pages_not_restored with partial:true.
+     *
+     * @param array<int, int> $lost
+     */
+    private static function report_pages_not_restored(string $operation_id, array $lost): void
+    {
+        if ([] === $lost) {
+            return;
+        }
+        self::$pages_not_restored = $lost;
+        self::warn(sprintf(
+            'operation %s: %d page(s) using the deleted global class lost their undo points to the snapshot history limit and still lack its references: post id(s) %s. Re-apply the class on them by hand.',
+            $operation_id,
+            count($lost),
+            implode(', ', $lost)
+        ));
+    }
+
+    /**
+     * Return and clear the pages the most recent undo could not put back
+     * (wpmcp-pro#765).
+     *
+     * @return array<int, int>
+     * @api pro
+     */
+    public static function take_pages_not_restored(): array
+    {
+        $lost                     = self::$pages_not_restored;
+        self::$pages_not_restored = [];
+        return $lost;
+    }
+
+    /**
      * The undo unit of one operation (issue #869, wpmcp-pro#293, #311): its
-     * own row, or one half of a theme switch with its live partner. Strict
+     * own row, one half of a theme switch with its live partner, or a global
+     * class write with the live page undo points it linked (wpmcp-pro#494:
+     * the pages Elementor's cleanup rewrote when a class was deleted). Strict
      * undo and preview both resolve it here, so a preview checks, lists and
      * judges exactly the rows the undo would.
      *
-     * refusal: the caller may not undo the partner ([code, message]); the
-     * unit is then the row alone and nothing more is asked.
+     * refusal: the caller may not undo the partner or a linked page
+     * ([code, message]); the unit is then the row alone and nothing more is
+     * asked.
      * broken: why putting the pair back would leave a broken template and
      * stylesheet pair, or null.
+     * linked: the live linked rows, applied after the row itself.
      *
      * @param array<array-key, mixed> $row
-     * @return array{rows: array<int, array<string, mixed>>, partner: array<string, mixed>|null, refusal: array{0: string, 1: string}|null, broken: string|null}
+     * @return array{rows: array<int, array<string, mixed>>, partner: array<string, mixed>|null, refusal: array{0: string, 1: string}|null, broken: string|null, linked: array<int, array<string, mixed>>}
      */
     private static function operation_unit(array $row, string $operation_id): array
     {
         /** @var array<string, mixed> $row */
-        $unit = [ 'rows' => [ $row ], 'partner' => null, 'refusal' => null, 'broken' => null ];
+        $unit = [ 'rows' => [ $row ], 'partner' => null, 'refusal' => null, 'broken' => null, 'linked' => [] ];
+        foreach (self::linked_rows($row) as $linked) {
+            if (null !== Snapshot_Store::rolled_back_at($linked)) {
+                continue; // Undone on its own already: nothing of it to put back.
+            }
+            // The unit is undone together, so the caller must be allowed to
+            // undo every page in it.
+            $refused = self::operation_refusal($linked, (array) $linked['snapshot']);
+            if (null !== $refused) {
+                $unit['refusal'] = [ $refused[0], sprintf('operation %s refused: its linked page operation %s cannot be undone by you: %s Nothing was changed.', $operation_id, self::str_of($linked['operation_id'] ?? ''), $refused[1]) ];
+                $unit['linked']  = [];
+                $unit['rows']    = [ $row ];
+                return $unit;
+            }
+            $unit['linked'][] = $linked;
+            $unit['rows'][]   = $linked;
+        }
         if (! Theme_Switch_Snapshot::is_theme_option((array) ($row['snapshot'] ?? []))) {
             return $unit;
         }
@@ -617,7 +798,7 @@ class Rollback_Service
      *
      * @param array<array-key, mixed>                        $row
      * @param (callable(array<int, array<string, mixed>>): ?\WP_Error)|null $under_lock
-     * @return array{refusal: array{kind: string, code: string, message: string, error: \WP_Error|null, exception?: \Throwable}|null, unit: array{rows: array<int, array<string, mixed>>, partner: array<string, mixed>|null, refusal: array{0: string, 1: string}|null, broken: string|null}|null, entries: array<int, array<string, mixed>>}
+     * @return array{refusal: array{kind: string, code: string, message: string, error: \WP_Error|null, exception?: \Throwable}|null, unit: array{rows: array<int, array<string, mixed>>, partner: array<string, mixed>|null, refusal: array{0: string, 1: string}|null, broken: string|null, linked: array<int, array<string, mixed>>}|null, entries: array<int, array<string, mixed>>}
      */
     private static function operation_decision(array $row, string $operation_id, string $mode, ?callable $under_lock = null): array
     {
@@ -768,6 +949,14 @@ class Rollback_Service
         if (Page_Build_Undo::TYPE === $type) {
             $refused = Page_Build_Undo::reclaimed_refusal($snapshot);
             return null === $refused ? null : self::decided('warn', self::REFUSED_CREATION_CHANGED, $refused);
+        }
+        // An A/B experiment changed since its write (stopped or started
+        // again, a winner declared) is refused before the claim, in every
+        // mode, so the undo point stays live: undoing the later change
+        // first makes this one undoable again (wordpress-mcp#1652).
+        if (FunnelKit_Experiment_Snapshot::TYPE === $type) {
+            $refused = FunnelKit_Experiment_Snapshot::refusal($snapshot);
+            return null === $refused ? null : self::decided('warn', self::REFUSED_EXPERIMENT_CHANGED, $refused);
         }
         return null;
     }
@@ -1130,6 +1319,7 @@ class Rollback_Service
      * @param array<string, mixed> $out
      * @param array<string, mixed> $recovery take_recovery().
      * @return array<string, mixed>
+     * @api pro
      */
     public static function legacy_result(array $out, array $recovery): array
     {
@@ -1169,6 +1359,7 @@ class Rollback_Service
      * @param array<string, mixed>             $out
      * @param array<int, array<string, mixed>> $skipped take_skipped().
      * @return array<string, mixed>
+     * @api pro
      */
     public static function skipped_result(array $out, array $skipped): array
     {
@@ -1192,6 +1383,7 @@ class Rollback_Service
      * Return and clear the objects the most recent non_conflicting undo skipped.
      *
      * @return array<int, array<string, mixed>>
+     * @api pro
      */
     public static function take_skipped(): array
     {
@@ -1200,7 +1392,11 @@ class Rollback_Service
         return $skipped;
     }
 
-    /** Return and clear the authorization refusal of the most recent restore_operation(). */
+    /**
+     * Return and clear the authorization refusal of the most recent restore_operation().
+     *
+     * @api pro
+     */
     public static function take_refusal(): ?\WP_Error
     {
         $refusal       = self::$refusal;
@@ -1208,7 +1404,11 @@ class Rollback_Service
         return $refusal;
     }
 
-    /** Return and clear the refusal_code of the most recent restore_operation() refused with a warning (wpmcp-pro#311). */
+    /**
+     * Return and clear the refusal_code of the most recent restore_operation() refused with a warning (wpmcp-pro#311).
+     *
+     * @api pro
+     */
     public static function take_refusal_code(): string
     {
         $code               = self::$refusal_code;
@@ -1296,6 +1496,7 @@ class Rollback_Service
      * is undone by someone else only by a super admin, since a site
      * admin holds manage_options too. Code running with no user is not
      * acting for anyone (refused_post()) and is not refused.
+     * @api pro
      */
     public static function may_undo_operation_of(int $author): bool
     {
@@ -1351,7 +1552,11 @@ class Rollback_Service
         return null === $post ? null : [ self::REFUSED_CAPABILITY, $post ];
     }
 
-    /** Return and clear the posts the most recent restore moved to the trash. */
+    /**
+     * Return and clear the posts the most recent restore moved to the trash.
+     *
+     * @api pro
+     */
     public static function take_trashed(): array
     {
         $trashed       = self::$trashed;
@@ -1359,7 +1564,11 @@ class Rollback_Service
         return $trashed;
     }
 
-    /** Return and clear the warnings accumulated by the most recent restore. */
+    /**
+     * Return and clear the warnings accumulated by the most recent restore.
+     *
+     * @api pro
+     */
     public static function take_warnings(): array
     {
         $warnings       = self::$warnings;
@@ -1386,6 +1595,7 @@ class Rollback_Service
      * as the undo, so it names nothing the caller could not undo.
      *
      * @return array<string, mixed>|\WP_Error
+     * @api pro
      */
     public static function preview_operation(string $operation_id): array|\WP_Error
     {
@@ -1421,6 +1631,13 @@ class Rollback_Service
         if (null !== $unit && null === $unit['refusal'] && null !== $unit['partner']) {
             $preview['paired_operation_id'] = self::str_of($unit['partner']['operation_id'] ?? '');
         }
+        if (null !== $unit && null === $unit['refusal'] && [] !== $unit['linked']) {
+            $preview['linked_operation_ids'] = array_map(static fn (array $r): string => self::str_of($r['operation_id'] ?? ''), $unit['linked']);
+        }
+        $lost = self::pages_without_undo_point($row);
+        if ([] !== $lost) {
+            $preview['pages_not_restored'] = $lost;
+        }
         if (null !== $refusal) {
             $preview['refused']      = $refusal['message'];
             $preview['refusal_code'] = $refusal['code'];
@@ -1437,6 +1654,7 @@ class Rollback_Service
      *
      * @return array<string, mixed>
      * @throws Mutation_Failed When the caller may not undo the session.
+     * @api pro
      */
     public static function preview_session(string $session_id): array
     {
@@ -1502,6 +1720,7 @@ class Rollback_Service
         return $preview;
     }
 
+    /** @api pro */
     public static function restore_operation(string $operation_id, string $mode = Rollback_Conflicts::STRICT, string $approval_id = ''): bool
     {
         // The object's mutation lock is held while the undo rechecks
@@ -1509,9 +1728,10 @@ class Rollback_Service
         // landing between the check and the restore (wpmcp-pro#225).
         // A theme switch is one compound undo (issue #869, wpmcp-pro#293):
         // both option locks are taken, in Object_Lock's deterministic order.
+        // A global class write's linked pages are locked with it (wpmcp-pro#494).
         $row     = Snapshot_Store::get_by_operation($operation_id);
         $partner = is_array($row) ? self::theme_partner_row($row) : null;
-        $locked  = is_array($row) ? (null !== $partner ? [ $row, $partner ] : [ $row ]) : [];
+        $locked  = is_array($row) ? array_merge(null !== $partner ? [ $row, $partner ] : [ $row ], self::linked_rows($row)) : [];
 
         return Object_Lock::hold(
             Object_Lock::objects_of_rows($locked),
@@ -1539,6 +1759,7 @@ class Rollback_Service
         self::$refusal   = null;
         self::$refusal_code = '';
         self::$skipped   = [];
+        self::$pages_not_restored = [];
         self::$recovery  = null;
         self::$force_via = '';
         self::$force_approval_id = '';
@@ -1643,6 +1864,14 @@ class Rollback_Service
             ));
             return true;
         }
+        $lost = self::pages_without_undo_point($row);
+        if ([] !== $unit['linked']) {
+            $applied = self::apply_linked_unit($rows, $restore_keys, $operation_id, [] === $lost);
+            if ($applied) {
+                self::report_pages_not_restored($operation_id, $lost);
+            }
+            return $applied;
+        }
         if (! Snapshot_Store::claim_rollback($operation_id)) {
             $row = Snapshot_Store::get_by_operation($operation_id);
             self::warn(self::already_undone($operation_id, $row ? (string) Snapshot_Store::rolled_back_at($row) : ''));
@@ -1668,9 +1897,60 @@ class Rollback_Service
         }
         if (self::restore_failed($row['snapshot'])) {
             Snapshot_Store::release_rollback($operation_id);
-            self::$refusal_code = File_Write_Snapshot::TYPE === (self::map_of($row['snapshot'])['object_type'] ?? '') ? self::FAILED_FILE : self::FAILED_CREATION;
+            self::$refusal_code = match (self::map_of($row['snapshot'])['object_type'] ?? '') {
+                File_Write_Snapshot::TYPE           => self::FAILED_FILE,
+                FunnelKit_Experiment_Snapshot::TYPE => self::REFUSED_EXPERIMENT_CHANGED,
+                default                             => self::FAILED_CREATION,
+            };
             return false;
         }
+        self::report_pages_not_restored($operation_id, $lost);
+        return true;
+    }
+
+    /**
+     * Undo a global class write and its linked page undo points as one unit
+     * (wpmcp-pro#494): every row is claimed in one write, so a racing undo
+     * either takes all of them or none, then the class set is put back
+     * first and each page after it, scoped to its own restore keys. A throw
+     * releases every claim, and each page records the state it was left in
+     * as its after-state, as the single-row restore does, so a retry is not
+     * refused as a conflict with this undo itself.
+     *
+     * @param array<int, array<string, mixed>>       $rows         The unit, the class row first.
+     * @param array<string, array<int, string>|null> $restore_keys
+     * @param bool                                   $complete     Every page the write changed still had its undo point (wpmcp-pro#765).
+     */
+    private static function apply_linked_unit(array $rows, array $restore_keys, string $operation_id, bool $complete = true): bool
+    {
+        $ids = array_map(static fn (array $r): int => self::int_of($r['id'] ?? 0), $rows);
+        if (! Snapshot_Store::claim_rows($ids)) {
+            self::warn(sprintf('operation %s refused: it or one of its linked page operations was undone by another request while this undo ran. Nothing was changed.', $operation_id));
+            self::$refusal_code = self::REFUSED_ALREADY_UNDONE;
+            return false;
+        }
+        try {
+            foreach ($rows as $unit_row) {
+                self::apply_for_caller(self::scoped(self::map_of($unit_row['snapshot'] ?? []), $restore_keys));
+            }
+        } catch (\Throwable $e) {
+            Snapshot_Store::release_rollback('', $ids);
+            if (null === self::$recovery) {
+                foreach (array_slice($rows, 1) as $page_row) {
+                    $page = self::map_of($page_row['snapshot'] ?? []);
+                    Conflict_State::record_after(self::str_of($page_row['operation_id'] ?? ''), 'post', $page['object_id'] ?? 0);
+                }
+            }
+            throw $e;
+        }
+        self::warn(sprintf(
+            $complete
+                ? 'operation %s deleted a global class that %d page(s) used: their linked operations were undone with it, so the class and its references are back.'
+                : 'operation %s deleted a global class: the class is back, with its references on the %d page(s) whose linked operations were undone with it.',
+            $operation_id,
+            count($rows) - 1
+        ));
+
         return true;
     }
 
@@ -1678,14 +1958,19 @@ class Rollback_Service
      * Whether the restore of $snapshot just now left its object as it was:
      * a file write whose file its own site check kept (issue #602), or a
      * creation whose post was left untouched (issue #756, and a build-page's
-     * page, wpmcp-pro#326). Such an undo point was not applied, so it is not
-     * recorded as undone.
+     * page, wpmcp-pro#326), or an A/B experiment left as it is because it
+     * changed since the write (wordpress-mcp#1652; rollback-session reaches
+     * it without the pre-claim check). Such an undo point was not applied,
+     * so it is not recorded as undone.
      */
     private static function restore_failed(array $snapshot): bool
     {
         $type = $snapshot['object_type'] ?? '';
         if (File_Write_Snapshot::TYPE === $type) {
             return ! File_Write_Snapshot::last_restored();
+        }
+        if (FunnelKit_Experiment_Snapshot::TYPE === $type) {
+            return ! FunnelKit_Experiment_Snapshot::last_restored();
         }
         return in_array($type, [ Post_Creation_Snapshot::OBJECT_TYPE, Page_Build_Undo::TYPE ], true) && self::$creation_untouched;
     }
@@ -2030,7 +2315,7 @@ class Rollback_Service
 
     private static function is_funnelkit(array $snapshot): bool
     {
-        return in_array($snapshot['object_type'] ?? '', [ FunnelKit_Funnel_Snapshot::TYPE, FunnelKit_Funnel_Snapshot::CREATE_TYPE ], true);
+        return in_array($snapshot['object_type'] ?? '', [ FunnelKit_Funnel_Snapshot::TYPE, FunnelKit_Funnel_Snapshot::CREATE_TYPE, FunnelKit_Experiment_Snapshot::TYPE ], true);
     }
 
     /**
@@ -2062,8 +2347,10 @@ class Rollback_Service
         // step posts (checkout products and prices included), and every
         // funnel write takes manage_woocommerce, so restoring one takes it
         // too (issue #500), and FunnelKit's own access check as well, which
-        // may_restore() asks (issue #551).
-        if (in_array($type, [ FunnelKit_Funnel_Snapshot::TYPE, FunnelKit_Funnel_Snapshot::CREATE_TYPE ], true)) {
+        // may_restore() asks (issue #551). An A/B experiment snapshot is the
+        // experiment's row and its control step's run state, and its start
+        // and stop take the same (issue #1627).
+        if (in_array($type, [ FunnelKit_Funnel_Snapshot::TYPE, FunnelKit_Funnel_Snapshot::CREATE_TYPE, FunnelKit_Experiment_Snapshot::TYPE ], true)) {
             return [ [ 'manage_woocommerce' ] ];
         }
         // BuddyPress rows hold group memberships, activity content and
@@ -2296,7 +2583,8 @@ class Rollback_Service
                 $capability = function_exists('acf_get_setting') ? self::str_of(acf_get_setting('capability')) : '';
                 return [ [ '' === $capability ? 'manage_options' : $capability ] ];
         }
-        return [ [ 'manage_options' ] ];
+        // A module type takes the capability its #[Snapshot_Type] declares.
+        return [ [ Module_Snapshots::capability($type) ?? 'manage_options' ] ];
     }
 
     /**
@@ -2457,6 +2745,7 @@ class Rollback_Service
      * @throws Post_Write_Refused When it belongs to another user, or holds an
      *                            operation the caller may not undo.
      * @throws Post_Locked        When another user is editing a post it changed.
+     * @api pro
      */
     public static function restore_session(string $session_id, string $mode = Rollback_Conflicts::STRICT, string $approval_id = ''): int
     {
@@ -2480,6 +2769,61 @@ class Rollback_Service
                 return $count;
             }
         );
+    }
+
+    /**
+     * Undo a whole run-plan run (issue #1134): every undo point its steps
+     * created, newest first, as one undo. A plan run records its undo
+     * points under its own session (MCP\Plan_Context), so this is the
+     * session undo, with all its refusals (ownership, pruning, approval,
+     * conflicts, edit locks), plus what happened to each operation, so a
+     * partial undo is never silent: "restored", "already_undone" (undone
+     * before, by its own Restore or rollback-operation, so not applied
+     * again) or "not_restored" (left as it was: skipped as changed since in
+     * non_conflicting mode, or not applied). A plan that failed at a step
+     * has undo points only for the steps that completed, so only those are
+     * undone.
+     *
+     * @return array{plan_run: string, restored_count: int, operations: list<array{operation_id: string, tool_name: string, object_type: string, object_id: int, status: string}>}
+     * @throws Mutation_Failed When $run is not a plan run id, or as restore_session().
+     * @api pro
+     */
+    public static function restore_plan_run(string $run, string $mode = Rollback_Conflicts::STRICT, string $approval_id = ''): array
+    {
+        if (! \WPMCP\MCP\Plan_Context::is_run($run)) {
+            throw new Mutation_Failed(sprintf('"%s" is not a plan run id. Nothing was restored.', esc_html($run)));
+        }
+        $undone_before = [];
+        foreach (self::plan_rows($run) as $row) {
+            $undone_before[ self::str_of($row['operation_id'] ?? '') ] = null !== Snapshot_Store::rolled_back_at($row);
+        }
+
+        $count = self::restore_session($run, $mode, $approval_id);
+
+        $operations = [];
+        foreach (self::plan_rows($run) as $row) { // newest first: the order they were undone in
+            $id           = self::str_of($row['operation_id'] ?? '');
+            $object_id    = $row['object_id'] ?? 0;
+            $operations[] = [
+                'operation_id' => $id,
+                'tool_name'    => self::str_of($row['tool_name'] ?? ''),
+                'object_type'  => self::str_of($row['object_type'] ?? ''),
+                'object_id'    => is_numeric($object_id) ? (int) $object_id : 0,
+                'status'       => ($undone_before[ $id ] ?? false) ? 'already_undone' : (null !== Snapshot_Store::rolled_back_at($row) ? 'restored' : 'not_restored'),
+            ];
+        }
+
+        return [ 'plan_run' => $run, 'restored_count' => $count, 'operations' => $operations ];
+    }
+
+    /**
+     * A plan run's ledger rows, newest first.
+     *
+     * @return list<array<mixed>>
+     */
+    private static function plan_rows(string $run): array
+    {
+        return array_values(array_filter(Snapshot_Store::list_by_session($run), 'is_array'));
     }
 
     /** restore_session() with the locks of its objects held. */
@@ -2887,12 +3231,13 @@ class Rollback_Service
 
     /**
      * Whether rollback-session undoes this snapshot on its own, newest
-     * first, because it covers only part of its object (pass 1 of
-     * restore_session()).
+     * first, because it covers only part of its object, or (an A/B
+     * experiment, issue #1627) is restored only while its object is as its
+     * own write left it (pass 1 of restore_session()).
      */
     private static function is_session_reverse_snapshot(array $snapshot): bool
     {
-        return in_array($snapshot['object_type'], [ 'db_rows', 'db_cleanup', 'acf_options', 'option_set', 'redirection_item', 'plugin_table_rows', 'buddypress_rows', 'bbpress_posts', 'crm_rows', 'funnelkit_automations', 'amelia_rows', 'helpdesk_ticket', 'action_scheduler', 'surecart_object', Wc_Shipping_Zone_Snapshot::TYPE, Wc_Shipping_Zone_Snapshot::CREATE_TYPE ], true)
+        return in_array($snapshot['object_type'], [ 'db_rows', 'db_cleanup', 'acf_options', 'option_set', 'redirection_item', 'plugin_table_rows', 'buddypress_rows', 'bbpress_posts', 'crm_rows', 'funnelkit_automations', 'funnelkit_experiment', 'amelia_rows', 'helpdesk_ticket', 'action_scheduler', 'surecart_object', Wc_Shipping_Zone_Snapshot::TYPE, Wc_Shipping_Zone_Snapshot::CREATE_TYPE ], true)
             || self::is_compiled_widget_snapshot($snapshot);
     }
 
@@ -3277,6 +3622,7 @@ class Rollback_Service
      * its cache for the table is busted when the plugin is loaded.
      *
      * @param array<int, array<string, mixed>> $rows
+     * @api pro
      */
     public static function write_aioseo_rows(string $kind, int $id, array $rows): void
     {
@@ -3330,6 +3676,7 @@ class Rollback_Service
      * Yoast renders from its indexables table and rebuilds a term's
      * indexable only on `edited_term`, so that core action is fired after
      * the save, or the page would keep showing the old values.
+     * @api pro
      */
     public static function write_yoast_term_seo_row(string $taxonomy, int $term_id, ?array $row): void
     {
@@ -3427,9 +3774,37 @@ class Rollback_Service
             unset($snapshotted_meta[ $key ], $current_meta[ $key ]);
         }
 
-        // Purge any usermeta key that didn't exist at snapshot time.
+        // The meta keys the write itself owns (wpmcp-pro#465), when its
+        // snapshot names them; a snapshot without the list is an older one
+        // or a pack's, and keeps the full reconcile below.
+        $data    = (array) $snapshot['data'];
+        $written = isset($data['written_meta']) && is_array($data['written_meta'])
+            ? array_map(static fn ($key): string => is_scalar($key) ? (string) $key : '', $data['written_meta'])
+            : null;
+
+        // Role keys ({prefix}capabilities, {prefix}user_level, every site's
+        // on a network) keep their current values unless the write itself
+        // set them (wpmcp-pro#462), so an undo never brings back a role
+        // removed since.
+        $roles_kept = [];
+        foreach (array_keys($snapshotted_meta + $current_meta) as $key) {
+            $key = (string) $key;
+            if (! self::is_role_meta_key($key) || (null !== $written && in_array($key, $written, true))) {
+                continue;
+            }
+            if (($snapshotted_meta[ $key ] ?? null) !== ($current_meta[ $key ] ?? null)) {
+                $roles_kept[] = $key;
+            }
+            unset($snapshotted_meta[ $key ], $current_meta[ $key ]);
+        }
+
+        // Purge a usermeta key that didn't exist at snapshot time: only one
+        // the write owns when the snapshot names them, so a key another
+        // plugin added since survives the undo.
         foreach (array_keys(array_diff_key($current_meta, $snapshotted_meta)) as $key) {
-            delete_user_meta($user_id, $key);
+            if (null === $written || in_array((string) $key, $written, true)) {
+                delete_user_meta($user_id, (string) $key);
+            }
         }
 
         // Restore snapshotted keys/values exactly as captured.
@@ -3448,6 +3823,22 @@ class Rollback_Service
                 self::USER_CREDENTIAL_OPT_IN
             ));
         }
+        if ([] !== $roles_kept) {
+            self::warn(sprintf(
+                'user %d: %s kept their current values, so an undo never brings back a role changed since the snapshot.',
+                $user_id,
+                implode(' and ', $roles_kept)
+            ));
+        }
+    }
+
+    /** Whether a usermeta key holds a site's roles or user level ({prefix}capabilities, {prefix}N_user_level). */
+    private static function is_role_meta_key(string $key): bool
+    {
+        $db     = $GLOBALS['wpdb'] ?? null;
+        $prefix = $db instanceof \wpdb ? $db->base_prefix : 'wp_';
+
+        return 1 === preg_match('/^' . preg_quote($prefix, '/') . '(\d+_)?(capabilities|user_level)$/', $key);
     }
 
     /** Usermeta keys a user restore leaves as they are, unless the site opts in. */
@@ -3457,6 +3848,7 @@ class Rollback_Service
      * The opt-in (an Opt_In_Settings group, network-wide on multisite) that
      * lets a user restore bring login sessions and application passwords
      * back as well.
+     * @api pro
      */
     public const USER_CREDENTIAL_OPT_IN = 'wpmcp_enable_user_credential_restore';
 
@@ -3834,10 +4226,11 @@ class Rollback_Service
      * free.
      *
      * @return string[]
+     * @api pro
      */
     public static function restorable_object_types(): array
     {
-        return [
+        $core = [
             'post',
             'option',
             'user',
@@ -3872,6 +4265,7 @@ class Rollback_Service
             'surecart_object',
             'funnelkit_funnel',
             'funnelkit_funnel_create',
+            'funnelkit_experiment',
             'amelia_rows',
             'db_cleanup',
             'wc_tax_rate',
@@ -3896,6 +4290,8 @@ class Rollback_Service
             'core_files',
             'file_write',
         ];
+        // And the types active modules declare with #[Snapshot_Type] (wpmcp-pro#377).
+        return array_values(array_unique(array_merge($core, Module_Snapshots::types())));
     }
 
     /**
@@ -3943,6 +4339,7 @@ class Rollback_Service
      * are only meaningful once the attachment record they belong to exists
      * again. Every other object type, and posts without a 'files' key,
      * never reach that branch, so this is purely additive.
+     * @api pro
      */
     public static function apply_snapshot(array $snapshot): void
     {
@@ -4215,6 +4612,12 @@ class Rollback_Service
             return;
         }
 
+        // FunnelKit_Experiment_Snapshot::TYPE, spelled as a literal for the restorable-types parity test (issue #1627).
+        if ('funnelkit_experiment' === $snapshot['object_type']) {
+            self::warn_if(FunnelKit_Experiment_Snapshot::restore($snapshot));
+            return;
+        }
+
         // Amelia_Rows_Snapshot::TYPE, spelled as a literal for the restorable-types parity test.
         if ('amelia_rows' === $snapshot['object_type']) {
             self::warn_if(Amelia_Rows_Snapshot::restore($snapshot));
@@ -4329,6 +4732,13 @@ class Rollback_Service
             return;
         }
 
+        // A type a module declares with #[Snapshot_Type] (wpmcp-pro#377): its
+        // own restorer puts it back, or the undo is refused.
+        if (Module_Snapshots::is_module_type(self::str_of($snapshot['object_type'] ?? ''))) {
+            Module_Snapshots::restore($snapshot);
+            return;
+        }
+
         if ('post' !== $snapshot['object_type']) {
             return;
         }
@@ -4356,6 +4766,14 @@ class Rollback_Service
             $restore_revisions[] = (int) $revision_id;
         };
         add_action('_wp_put_post_revision', $collect_revision);
+        // A save_post listener can render the page (an SEO plugin building
+        // its link index through the_content) and, when the builder's render
+        // throws and the listener swallows it, leave the builder's output
+        // buffers open; in a REST request their HTML would then be flushed
+        // around the JSON response. Buffers opened during the restore and
+        // still open after it hold only that half-rendered HTML, so they are
+        // discarded (wpmcp-pro#310).
+        $ob_level = ob_get_level();
         try {
             if ($snapshot['data']['post']) {
                 $current = get_post($object_id, ARRAY_A);
@@ -4376,6 +4794,9 @@ class Rollback_Service
             }
         } finally {
             remove_action('_wp_put_post_revision', $collect_revision);
+            while (ob_get_level() > $ob_level && ob_end_clean()) {
+                // Close only the buffers this restore left open.
+            }
         }
 
         $all_snapshotted = self::map_of(self::map_of($snapshot['data'] ?? [])['meta'] ?? []);

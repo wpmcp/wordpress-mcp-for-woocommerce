@@ -8,6 +8,7 @@ use WPMCP\Safety\Kses_Safety;
 use WPMCP\Safety\Page_Build_Undo;
 use WPMCP\Safety\Post_Write_Refused;
 use WPMCP\Safety\Snapshot_Store;
+use WPMCP\Tools\Content\Content_Guard;
 use WPMCP\Tools\Content\Post_Status_Guard;
 
 if (! defined('ABSPATH')) {
@@ -67,6 +68,10 @@ class Build_Page
      */
     public const MENU_ABILITY = 'wpmcp/add-menu-item';
 
+
+    /** Filter that reports problems with a widget node's settings. */
+    public const WIDGET_SETTINGS_FILTER = 'wpmcp_build_page_widget_settings_problems';
+
     public function handle(array $args): array
     {
         $spec = Page_Spec::validate($args['spec'] ?? null);
@@ -82,6 +87,11 @@ class Build_Page
         if (null !== $menu_refusal) {
             // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Post_Write_Refused carries a WP_Error, returned to the caller, never echoed.
             throw new Post_Write_Refused($menu_refusal);
+        }
+        $access = $this->dialect_refusal($spec) ?? $this->media_refusal($spec);
+        if (null !== $access) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Post_Write_Refused carries a WP_Error, returned to the caller, never echoed.
+            throw new Post_Write_Refused($access);
         }
 
         $this->preflight($spec);
@@ -193,6 +203,12 @@ class Build_Page
             }
         }
 
+        foreach ([ $this->dialect_refusal($spec), $this->media_refusal($spec) ] as $access) {
+            if (null !== $access) {
+                $problems[] = $access->get_error_message();
+            }
+        }
+
         $menu_refusal = $this->menu_refusal($spec);
         if (null !== $menu_refusal) {
             $problems[] = $menu_refusal->get_error_message();
@@ -212,6 +228,12 @@ class Build_Page
                 if (null !== $missing) {
                     $problems[] = $missing;
                 }
+            }
+            if ('widget' !== $node['type']) {
+                return;
+            }
+            foreach (self::widget_settings_problems($node, $path) as $message) {
+                $problems[] = $path . ': ' . $message;
             }
         });
 
@@ -269,6 +291,91 @@ class Build_Page
     }
 
     /**
+     * Why the caller may not build in the spec's dialect, or null: a dialect
+     * whose composer is a Permission_Gated_Composer takes the permission of
+     * the tool it names, as the Registrar decides it, like menu_refusal()
+     * (wpmcp-pro#499). No user: server-side code.
+     *
+     * @param array<mixed> $spec
+     */
+    private function dialect_refusal(array $spec): ?\WP_Error
+    {
+        $dialect = is_string($spec['dialect'] ?? null) ? $spec['dialect'] : 'gutenberg';
+        if ('gutenberg' === $dialect || 0 === get_current_user_id()) {
+            return null;
+        }
+        $composer = Page_Composers::from_hooks()->for_dialect($dialect);
+        if (! $composer instanceof Permission_Gated_Composer) {
+            return null;
+        }
+        $name      = $composer->required_ability();
+        $registrar = Plugin::instance()->registrar();
+        // Governance drops a switched-off ability from the registered set
+        // but keeps it declared, so the declared one is judged then.
+        $ability = $registrar->get($name);
+        foreach (null === $ability ? $registrar->declared() : [] as $declared) {
+            if ($name === $declared->name) {
+                $ability = $declared;
+                break;
+            }
+        }
+        if (null !== $ability && $registrar->would_permit($ability, [])) {
+            return null;
+        }
+        $off = null === $ability || ! Governance::is_ability_enabled($ability);
+
+        return new \WP_Error(
+            'operation_denied',
+            sprintf(
+                'spec.dialect: the %1$s dialect writes what %2$s writes, and %3$s, so build-page may not build it. Nothing was written. Pass dialect "gutenberg" to build the page with blocks instead.',
+                $dialect,
+                $name,
+                $off ? 'that tool is switched off on this site' : 'this user or connection may not use that tool'
+            ),
+            [ 'status' => 403, 'path' => 'spec.dialect', 'requires' => $name, 'reason' => $off ? 'governance' : 'capability', 'tool' => 'wpmcp-build-page' ]
+        );
+    }
+
+    /**
+     * Why the caller may not place a referenced attachment (the featured
+     * image or an image node), or null: they must be able to read it, and
+     * so its parent post (wpmcp-pro#502). No user: server-side code.
+     *
+     * @param array<mixed> $spec
+     */
+    private function media_refusal(array $spec): ?\WP_Error
+    {
+        if (0 === get_current_user_id()) {
+            return null;
+        }
+        $refs  = [];
+        $media = is_array($spec['media'] ?? null) ? $spec['media'] : [];
+        if (is_numeric($media['featured'] ?? null) && (int) $media['featured'] > 0) {
+            $refs['spec.media.featured'] = (int) $media['featured'];
+        }
+        $this->walk(is_array($spec['content'] ?? null) ? $spec['content'] : [], 'content', static function (array $node, string $path) use (&$refs): void {
+            $settings = is_array($node['settings'] ?? null) ? $node['settings'] : [];
+            if ('image' === ($node['type'] ?? '') && is_numeric($settings['attachment_id'] ?? null) && (int) $settings['attachment_id'] > 0) {
+                $refs[ $path ] = (int) $settings['attachment_id'];
+            }
+        });
+        foreach ($refs as $path => $id) {
+            $post = get_post($id);
+            if (! $post instanceof \WP_Post || 'attachment' !== $post->post_type) {
+                continue; // missing_attachment() reports it.
+            }
+            if (null !== Content_Guard::post_object_denial($id, 'read')) {
+                return new \WP_Error(
+                    'operation_denied',
+                    sprintf('%s: attachment %d belongs to content this user may not read, so build-page may not place it. Nothing was written.', $path, $id),
+                    [ 'status' => 403, 'path' => $path, 'reason' => 'post-capability', 'tool' => 'wpmcp-build-page' ]
+                );
+            }
+        }
+        return null;
+    }
+
+    /**
      * The menu a spec asks the page to be placed in, or null for none.
      *
      * @param array<mixed> $spec
@@ -282,6 +389,35 @@ class Build_Page
         $id = $menu['menu_id'] ?? 0;
 
         return is_numeric($id) ? (int) $id : 0;
+    }
+
+    /**
+     * Problems with a widget node's widget_settings, from the
+     * wpmcp_build_page_widget_settings_problems filter (args: problems so
+     * far, widget type, widget_settings, node path). Free adds no callback;
+     * Pro checks the settings against the live widget schema, as add-widget
+     * and update-widget do (wpmcp-pro#481, #483). Every message refuses the
+     * real build and is listed by dry_run.
+     *
+     * @param array<mixed> $node
+     * @return list<string>
+     */
+    private static function widget_settings_problems(array $node, string $path): array
+    {
+        $settings = is_array($node['settings'] ?? null) ? $node['settings'] : [];
+        $widget   = is_string($settings['widget'] ?? null) ? $settings['widget'] : '';
+        $values   = is_array($settings['widget_settings'] ?? null) ? $settings['widget_settings'] : [];
+
+        // The literal of self::WIDGET_SETTINGS_FILTER: WPCS checks a hook's prefix only on a string literal.
+        $found = apply_filters('wpmcp_build_page_widget_settings_problems', [], $widget, $values, $path);
+        $out   = [];
+        foreach (is_array($found) ? $found : [] as $message) {
+            if (is_string($message) && '' !== trim($message)) {
+                $out[] = $message;
+            }
+        }
+
+        return $out;
     }
 
     /** Depth-first walk over normalized nodes with spec paths. */

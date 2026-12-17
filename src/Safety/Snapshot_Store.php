@@ -10,6 +10,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
+/** @api pro */
 class Snapshot_Store
 {
     /**
@@ -17,6 +18,7 @@ class Snapshot_Store
      *
      * The single source of truth for the number. history_limit() below is
      * the only reader; nothing else decides the cap.
+     * @api pro
      */
     public const DEFAULT_HISTORY_LIMIT = 20;
 
@@ -28,6 +30,7 @@ class Snapshot_Store
      * writes instead of loading every excess operation_id into memory,
      * deleting an unbounded number of LONGBLOB rows and walking one backup
      * directory per row inside the request that triggered it.
+     * @api pro
      */
     public const PRUNE_BATCH_LIMIT = 200;
 
@@ -35,6 +38,7 @@ class Snapshot_Store
      * Retention depth carried over from an install that predates the flat
      * cap. Zero on every install that has nothing to carry, which is every
      * fresh one. See ensure_retention_floor().
+     * @api pro
      */
     public const HISTORY_FLOOR_OPTION = 'wpmcp_snapshot_history_floor';
 
@@ -47,6 +51,7 @@ class Snapshot_Store
      * applies it (Rollback_Conflicts): the floor is a label, never a safety
      * decision. Write-locked against the option tools (Option_Guard) all
      * the same.
+     * @api pro
      */
     public const LEGACY_FLOOR_OPTION = 'wpmcp_snapshot_legacy_floor';
 
@@ -62,6 +67,7 @@ class Snapshot_Store
      * prune()), so the finished run is kept whole.
      *
      * @return mixed Whatever $work returns.
+     * @api pro
      */
     public static function hold_pruning(callable $work)
     {
@@ -73,12 +79,14 @@ class Snapshot_Store
         }
     }
 
+    /** @api pro */
     public static function table_name(): string
     {
         global $wpdb;
         return $wpdb->prefix . 'wpmcp_snapshots';
     }
 
+    /** @api pro */
     public static function install(): void
     {
         global $wpdb;
@@ -122,6 +130,7 @@ class Snapshot_Store
      * The floor only labels undo points without a fingerprint (legacy or
      * missing_fingerprint, Rollback_Conflicts); it never decides whether
      * one is restored.
+     * @api pro
      */
     public static function ensure_legacy_floor(): ?int
     {
@@ -155,6 +164,7 @@ class Snapshot_Store
      * (at or below the legacy floor); null when the floor is unknown.
      *
      * @param array<array-key, mixed> $row
+     * @api pro
      */
     public static function predates_legacy_floor(array $row): ?bool
     {
@@ -180,10 +190,18 @@ class Snapshot_Store
         return is_int($snapshot['object_id']) ? $snapshot['object_id'] : 0;
     }
 
-    /** Longest object_ref the column holds (VARCHAR(191), utf8mb4 index safe). */
+    /**
+     * Longest object_ref the column holds (VARCHAR(191), utf8mb4 index safe).
+     *
+     * @api pro
+     */
     public const OBJECT_REF_MAX = 191;
 
-    /** The code a write into another user's session is refused with (issue #1267). */
+    /**
+     * The code a write into another user's session is refused with (issue #1267).
+     *
+     * @api pro
+     */
     public const SESSION_NOT_OWNED = 'session_not_owned';
 
     /**
@@ -192,6 +210,7 @@ class Snapshot_Store
      * a file path, a cron hook), else the string object_id the snapshot is
      * keyed by (a term key, an option or table name). Empty for a row with a
      * numeric id and no label, which already says what it changed.
+     * @api pro
      */
     public static function object_ref(array $snapshot, string $explicit = ''): string
     {
@@ -211,6 +230,7 @@ class Snapshot_Store
      * ability namespace (issue #723). A few tools passed "wpmcp/<name>", so
      * their rows read differently from every other row and a tool_name
      * filter on the short name missed them.
+     * @api pro
      */
     public static function short_tool_name(string $tool_name): string
     {
@@ -231,10 +251,15 @@ class Snapshot_Store
      *
      * @throws Mutation_Failed When the snapshot row could not be written, or
      *                         the session belongs to another user.
+     * @api pro
      */
     public static function save(string $operation_id, string $session_id, array $snapshot, string $tool_name, string $args_hash, string $object_ref = ''): int
     {
         global $wpdb;
+
+        // While a plan runs, every undo point goes under the plan's own
+        // session, so one undo reverts the whole plan (issue #1134).
+        $session_id = \WPMCP\MCP\Plan_Context::session($session_id);
 
         // Every undo point is written here, so this is where a write into a
         // session the caller may not add to is refused (issue #461). Safe_Mutation
@@ -286,6 +311,7 @@ class Snapshot_Store
      * like save().
      *
      * @throws Mutation_Failed When the snapshot row could not be rewritten.
+     * @api pro
      */
     public static function update_snapshot(string $operation_id, array $snapshot, string $object_ref = ''): void
     {
@@ -318,6 +344,7 @@ class Snapshot_Store
      * object now and refuses, or skips, when they differ. Quiet when the
      * table predates the column (Site_Tables has not upgraded this site
      * yet): the undo point then reads as unchecked, as before.
+     * @api pro
      */
     public static function set_after_hash(string $operation_id, string $hash, ?string $before = null): void
     {
@@ -339,6 +366,7 @@ class Snapshot_Store
      * The fingerprint of the object before a ledger row's write, or null.
      *
      * @param array<array-key, mixed> $row
+     * @api pro
      */
     public static function before_hash(array $row): ?string
     {
@@ -350,6 +378,7 @@ class Snapshot_Store
      * The fingerprint a ledger row's write left, or null when none was recorded.
      *
      * @param array<array-key, mixed> $row
+     * @api pro
      */
     public static function after_hash(array $row): ?string
     {
@@ -363,6 +392,7 @@ class Snapshot_Store
      * Newest first, at most $limit, blobs not loaded.
      *
      * @return array<int, array<string, mixed>>
+     * @api pro
      */
     public static function later_operations(string $object_type, int|string $object_id, int $after_id, int $limit = 20): array
     {
@@ -400,6 +430,7 @@ class Snapshot_Store
         return $out;
     }
 
+    /** @api pro */
     public static function get_by_operation(string $operation_id): ?array
     {
         global $wpdb;
@@ -416,6 +447,7 @@ class Snapshot_Store
      * When this ledger row's operation was undone (UTC), or null while it
      * has not been (issue #593). A row read without the column (INDEX_COLUMNS)
      * reads as not undone.
+     * @api pro
      */
     public static function rolled_back_at(array $row): ?string
     {
@@ -434,6 +466,7 @@ class Snapshot_Store
      *              was already undone or has no ledger row.
      * @throws Mutation_Failed When the claim could not be written: the undo
      *                         is refused rather than left unrecorded.
+     * @api pro
      */
     public static function claim_rollback(string $operation_id): bool
     {
@@ -458,6 +491,7 @@ class Snapshot_Store
      *
      * @param int[] $ids
      * @throws Mutation_Failed When the claim could not be written.
+     * @api pro
      */
     public static function claim_rows(array $ids): bool
     {
@@ -488,6 +522,7 @@ class Snapshot_Store
      * (claim_rows()).
      *
      * @param int[] $ids
+     * @api pro
      */
     public static function release_rollback(string $operation_id, array $ids = []): void
     {
@@ -528,6 +563,7 @@ class Snapshot_Store
      * wrote it since the table was created, so this needs no migration. 0
      * when that point was written with no user (cron, WP-CLI without
      * --user), and null when the session has no undo points left.
+     * @api pro
      */
     public static function session_owner(string $session_id): ?int
     {
@@ -546,6 +582,7 @@ class Snapshot_Store
      * undoing its own run). Rollback_Service refuses rolling such a session
      * back and save() refuses writing into it, so a caller adds to exactly
      * the named sessions they could roll back (issues #450 and #461).
+     * @api pro
      */
     public static function foreign_session_owner(string $session_id): ?int
     {
@@ -565,6 +602,7 @@ class Snapshot_Store
      * the issue #627 contract (object_denied: the caller retries without
      * that session_id). A session written with no user gets the same code
      * with its own message.
+     * @api pro
      */
     public static function session_write_refusal(string $session_id): ?\WP_Error
     {
@@ -588,6 +626,7 @@ class Snapshot_Store
      * when the current user may write into the session. Kept for callers
      * outside this plugin's free code: WPMCP Pro (Woo_Write) calls it, and
      * a site may run a Pro build older than this free code.
+     * @api pro
      */
     public static function session_write_denial(string $session_id): ?string
     {
@@ -616,6 +655,7 @@ class Snapshot_Store
      * returns the carried WP_Error.
      *
      * @throws Post_Write_Refused When the session belongs to another user or to no user.
+     * @api pro
      */
     public static function assert_session_writable(string $session_id): void
     {
@@ -632,6 +672,7 @@ class Snapshot_Store
      *
      * @param string[] $operation_ids
      * @return array<string, string> operation_id => args_hash
+     * @api pro
      */
     public static function args_hashes(array $operation_ids): array
     {
@@ -655,6 +696,7 @@ class Snapshot_Store
      * filter dropdowns (issue #1126).
      *
      * @return array{tools: string[], users: int[]}
+     * @api pro
      */
     public static function filter_values(): array
     {
@@ -672,6 +714,7 @@ class Snapshot_Store
      * How many of a session's undo points are not undone yet, without
      * reading their before-images (the Audit Log's Undo session button,
      * issue #1150).
+     * @api pro
      */
     public static function live_count_for_session(string $session_id): int
     {
@@ -680,6 +723,7 @@ class Snapshot_Store
         return (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(DISTINCT operation_id) FROM %i WHERE session_id = %s AND rolled_back_at IS NULL', self::table_name(), $session_id));
     }
 
+    /** @api pro */
     public static function list_by_session(string $session_id): array
     {
         global $wpdb;
@@ -687,6 +731,7 @@ class Snapshot_Store
         return $wpdb->get_results($wpdb->prepare('SELECT * FROM %i WHERE session_id = %s ORDER BY id DESC', self::table_name(), $session_id), ARRAY_A);
     }
 
+    /** @api pro */
     public static function recent(int $limit): array
     {
         global $wpdb;
@@ -709,6 +754,7 @@ class Snapshot_Store
      * Identify (do not load) the rows of one session, newest first.
      *
      * @return array[] At most $limit rows, before_blob excluded.
+     * @api pro
      */
     public static function index_by_session(string $session_id, int $limit): array
     {
@@ -729,6 +775,7 @@ class Snapshot_Store
      * already seen this" cursor.
      *
      * @return array[] At most $limit rows, before_blob excluded.
+     * @api pro
      */
     public static function index_since(int $since_id, int $limit): array
     {
@@ -748,6 +795,7 @@ class Snapshot_Store
      * by prune(). A consumer deriving a set of "everything touched since X"
      * is only telling the truth if X is above this floor, so the floor has
      * to be readable. Null when the ledger is empty.
+     * @api pro
      */
     public static function min_id(): ?int
     {
@@ -765,6 +813,7 @@ class Snapshot_Store
      * when the table is not installed.
      *
      * @return array[]
+     * @api pro
      */
     public static function page_after(int $after_id, int $limit): array
     {
@@ -782,6 +831,7 @@ class Snapshot_Store
      * personal data erasure redacts it). Loud on failure, like save().
      *
      * @throws Mutation_Failed When the row could not be rewritten.
+     * @api pro
      */
     public static function replace_snapshot(int $id, array $snapshot): void
     {
@@ -796,7 +846,11 @@ class Snapshot_Store
         }
     }
 
-    /** How many ledger rows record $user_id as the account that made the change. */
+    /**
+     * How many ledger rows record $user_id as the account that made the change.
+     *
+     * @api pro
+     */
     public static function count_for_user(int $user_id): int
     {
         global $wpdb;
@@ -808,7 +862,11 @@ class Snapshot_Store
         return null === $count ? 0 : (int) $count;
     }
 
-    /** How many rows are currently in the ledger; 0 when the table is not installed yet. */
+    /**
+     * How many rows are currently in the ledger; 0 when the table is not installed yet.
+     *
+     * @api pro
+     */
     public static function row_count(): int
     {
         global $wpdb;
@@ -828,6 +886,7 @@ class Snapshot_Store
      * restoring it later would clobber that newer write. Callers that refuse
      * inside the closure remove the row with this rather than leave a
      * restorable operation that describes nothing.
+     * @api pro
      */
     public static function delete_operation(string $operation_id): void
     {
@@ -841,6 +900,7 @@ class Snapshot_Store
      * identifier every tool hands back to clients (list-operations, the
      * history screen); the numeric row id is not exposed anywhere, so a
      * marker API that only accepted the row id would be unreachable.
+     * @api pro
      */
     public static function id_for_operation(string $operation_id): ?int
     {
@@ -862,6 +922,7 @@ class Snapshot_Store
      * is recorded at the one moment it is knowable: inside prune(), before
      * the DELETE. Read by the change-set builder (issue #192) to report a
      * session-derived change set as truncated only when it actually is.
+     * @api pro
      */
     public const PRUNED_SESSIONS_OPTION = 'wpmcp_pruned_sessions';
 
@@ -874,7 +935,11 @@ class Snapshot_Store
      */
     private const PRUNED_SESSIONS_MAX = 100;
 
-    /** How many of a session's ledger rows prune() has discarded (0 if none, or if the record has aged out). */
+    /**
+     * How many of a session's ledger rows prune() has discarded (0 if none, or if the record has aged out).
+     *
+     * @api pro
+     */
     public static function pruned_rows_for_session(string $session_id): int
     {
         $map = get_option(self::PRUNED_SESSIONS_OPTION, []);
@@ -898,6 +963,7 @@ class Snapshot_Store
      * that was not. Callers consult it only for a session that has no rows
      * left, so a false positive can change which reason an empty rollback
      * gives, never refuse a session that still has undo points.
+     * @api pro
      */
     public const PRUNED_SESSION_FILTER_OPTION = 'wpmcp_pruned_session_filter';
 
@@ -916,6 +982,7 @@ class Snapshot_Store
     /**
      * Whether prune() has ever discarded rows of this named session: exact
      * for the recent sessions, and for older ones answered by the filter.
+     * @api pro
      */
     public static function was_session_pruned(string $session_id): bool
     {
@@ -1013,6 +1080,7 @@ class Snapshot_Store
      * licence, no tier, nothing a payment changes. Filterable so a site
      * that wants deeper history can have it for free, which is the
      * difference guideline 5 draws between a product decision and a lock.
+     * @api pro
      */
     public static function history_limit(): int
     {
@@ -1041,6 +1109,7 @@ class Snapshot_Store
      * it: either by setting the filter, or by acknowledging the admin notice
      * (Snapshot_Retention_Notice). The floor is a frozen number, so it holds
      * the existing history without letting the table grow further.
+     * @api pro
      */
     public static function ensure_retention_floor(): int
     {
@@ -1056,7 +1125,11 @@ class Snapshot_Store
         return $floor;
     }
 
-    /** Whether an upgraded install is still holding its pre-cap history. */
+    /**
+     * Whether an upgraded install is still holding its pre-cap history.
+     *
+     * @api pro
+     */
     public static function has_retention_floor(): bool
     {
         return self::ensure_retention_floor() > 0 && ! has_filter('wpmcp_snapshot_history_limit');
@@ -1068,6 +1141,7 @@ class Snapshot_Store
      * on its own (a lapsed licence), so the drop is the owner's choice and
      * not a side effect of the next write. A depth at or under the cap has
      * nothing to protect.
+     * @api pro
      */
     public static function hold_retention_floor(int $depth): void
     {
@@ -1076,7 +1150,11 @@ class Snapshot_Store
         }
     }
 
-    /** The owner has decided: pruning may proceed down to the cap. */
+    /**
+     * The owner has decided: pruning may proceed down to the cap.
+     *
+     * @api pro
+     */
     public static function acknowledge_retention_floor(): void
     {
         update_option(self::HISTORY_FLOOR_OPTION, 0, true);
@@ -1089,7 +1167,11 @@ class Snapshot_Store
      */
     private const LOOSE_SESSIONS = [ '', 'default' ];
 
-    /** Whether a session id is the catch-all rather than one named run. */
+    /**
+     * Whether a session id is the catch-all rather than one named run.
+     *
+     * @api pro
+     */
     public static function is_loose_session(string $session_id): bool
     {
         return in_array($session_id, self::LOOSE_SESSIONS, true);
@@ -1107,31 +1189,46 @@ class Snapshot_Store
      *
      * - Rows of the catch-all session ('default', or none) are ordinary
      *   single writes: each is its own unit, pruned oldest first to the cap.
+     * - A linked undo group in the catch-all session is one unit
+     *   (wpmcp-pro#915): a global class delete and the page undo points it
+     *   links (wpmcp-pro#494), and the two halves of a theme switch (issue
+     *   #869). rollback-operation undoes such a group as one undo, so a cut
+     *   one restored the class without its pages, or one theme option
+     *   without the other. See linked_groups().
      * - A named session is one unit, kept or dropped whole, never cut.
+     *   A run-plan run (its session is the plan run id, MCP\Plan_Context)
+     *   counts as ONE entry toward $keep however many writes it made
+     *   (wordpress-mcp#1134, owner decision): the person sees one action
+     *   with one undo. Every other unit counts its rows.
      * - Units are ranked by their newest row. Walking from the newest, each
      *   unit is kept while the rows kept so far plus its own stay within
      *   $keep; the first that does not fit, and every older unit, is dropped.
-     * - Two sessions are always kept, whatever their size: the newest named
+     * - Two units are always kept, whatever their size: the newest named
      *   session (the run being written, or the one that just finished), and
-     *   the newest session larger than $keep (the last bulk run). Both count
-     *   toward $keep, so ordinary history newer than them still fits the cap.
+     *   the newest unit larger than $keep (the last bulk run, or the last
+     *   linked group larger than the cap: a class delete on more pages than
+     *   the cap). Both count toward $keep, so ordinary history newer than
+     *   them still fits the cap.
      *
      * The upper bound: $keep rows of recent history, plus at most those two
-     * whole sessions. A run stays undoable until a newer run larger than the
-     * cap finishes and a later write prunes; then it is dropped whole. A
+     * whole units. A run or a group stays undoable until a newer one larger
+     * than the cap is written and a later write prunes; then it is dropped
+     * whole. A
      * dropped session is recorded (PRUNED_SESSIONS_OPTION, and for good in
      * PRUNED_SESSION_FILTER_OPTION) before any of its rows go, so
      * rollback-session refuses it instead of undoing part of it or reporting
      * nothing to undo, and a session larger than one batch is finished by
      * the next prunes.
      *
-     * At most PRUNE_BATCH_LIMIT rows go per call, never below the retention
-     * floor an upgrading install arrived with. $keep defaults to
+     * At most PRUNE_BATCH_LIMIT rows go per call (plus the rest of a linked
+     * group the batch reached into, so no call leaves one cut), never below
+     * the retention floor an upgrading install arrived with. $keep defaults to
      * history_limit(), so a call site cannot forget the cap. Each pruned
      * row's attachment file backup dir (if any) is deleted too, via
      * File_Backup::delete_backup_dir(), so a force-deleted attachment's
      * backed-up bytes do not accumulate once its snapshot can no longer be
      * rolled back to; that call is a no-op for rows that never had one.
+     * @api pro
      */
     public static function prune(?int $keep = null): int
     {
@@ -1172,19 +1269,33 @@ class Snapshot_Store
     }
 
     /**
+     * Snapshot object type of a global class write (wpmcp-pro#494), and the
+     * data key listing the page undo points it links. The same strings as
+     * Global_Classes_Store::SNAPSHOT_TYPE and ::LINKED_KEY: the safety core
+     * never names an Elementor tool class, since not every release flavor
+     * ships one (the flavor class guard).
+     */
+    private const LINKED_GROUP_TYPE = 'elementor_global_classes';
+    private const LINKED_GROUP_KEY  = 'linked_operations';
+
+    /**
      * Decide what prune() drops.
      *
-     * @return array{sessions: string[], loose_below: int} the named
-     *         sessions to drop, oldest first and only as many as one batch
-     *         can reach, and the row id below which catch-all rows go
-     *         (PHP_INT_MAX when none is kept)
+     * @return array{sessions: string[], loose_below: int, loose_kept: int[], loose_groups: array<int, array<int, int>>}
+     *         the named sessions to drop, oldest first and only as many as
+     *         one batch can reach; the row id below which catch-all rows go
+     *         (PHP_INT_MAX when none is kept); the rows of kept linked
+     *         groups below it, which stay; and the dropped linked groups,
+     *         which a batch takes whole
      */
     private static function plan_prune(int $keep): array
     {
+        /** @var \wpdb $wpdb */
         global $wpdb;
         $t     = self::table_name();
         $loose = self::LOOSE_SESSIONS;
 
+        /** @var array<int, array<string, string>> $sessions */
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- wpmcp_snapshots is this plugin's own table; pruning must see the live row set.
         $sessions = (array) $wpdb->get_results($wpdb->prepare(
             'SELECT session_id, COUNT(*) AS n, MAX(id) AS last FROM %i WHERE session_id NOT IN (%s, %s) GROUP BY session_id',
@@ -1194,7 +1305,8 @@ class Snapshot_Store
         ), ARRAY_A);
 
         // Only the newest $keep catch-all rows can fit; every older one is
-        // dropped whatever else the walk decides.
+        // dropped whatever else the walk decides, unless it belongs to a
+        // linked group that is kept.
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- wpmcp_snapshots is this plugin's own table; pruning must see the live row set.
         $loose_ids = array_map('intval', (array) $wpdb->get_col($wpdb->prepare(
             'SELECT id FROM %i WHERE session_id IN (%s, %s) ORDER BY id DESC LIMIT %d',
@@ -1204,43 +1316,66 @@ class Snapshot_Store
             $keep
         )));
 
-        $units  = [];
-        $newest = null;
-        $bulk   = null;
+        $units   = [];
+        $newest  = null;
         foreach ($sessions as $row) {
-            $unit = [ 'last' => (int) $row['last'], 'n' => (int) $row['n'], 'session' => (string) $row['session_id'] ];
+            $name = $row['session_id'] ?? '';
+            $rows = (int) ($row['n'] ?? 0);
+            // A run-plan run is one entry, however many writes it made
+            // (wordpress-mcp#1134): it weighs 1 against the cap.
+            $unit = [ 'last' => (int) ($row['last'] ?? 0), 'n' => $rows, 'w' => \WPMCP\MCP\Plan_Context::is_run($name) ? 1 : $rows, 'session' => $name, 'ids' => [] ];
             $units[] = $unit;
             if (null === $newest || $unit['last'] > $newest['last']) {
                 $newest = $unit;
             }
-            if ($unit['n'] > $keep && (null === $bulk || $unit['last'] > $bulk['last'])) {
-                $bulk = $unit;
+        }
+        $grouped = [];
+        foreach (self::linked_groups([] === $loose_ids ? PHP_INT_MAX : min($loose_ids)) as $ids) {
+            $units[] = [ 'last' => max($ids), 'n' => count($ids), 'w' => count($ids), 'session' => null, 'ids' => $ids ];
+            foreach ($ids as $id) {
+                $grouped[ $id ] = true;
             }
         }
         foreach ($loose_ids as $id) {
-            $units[] = [ 'last' => $id, 'n' => 1, 'session' => null ];
+            if (! isset($grouped[ $id ])) {
+                $units[] = [ 'last' => $id, 'n' => 1, 'w' => 1, 'session' => null, 'ids' => [] ];
+            }
         }
         usort($units, static fn (array $a, array $b): int => $b['last'] <=> $a['last']);
 
-        $protected = array_filter([ $newest['session'] ?? null, $bulk['session'] ?? null ], 'is_string');
+        // The newest unit larger than $keep: the last bulk run, or the last
+        // linked group larger than the cap.
+        $bulk = null;
+        foreach ($units as $unit) {
+            if ($unit['w'] > $keep) {
+                $bulk = $unit;
+                break;
+            }
+        }
+        $always_kept = static fn (array $unit): bool => (null !== $unit['session'] && $unit['session'] === ($newest['session'] ?? null))
+            || (null !== $bulk && $unit['last'] === $bulk['last']);
 
         $kept_rows   = 0;
         $full        = false;
         $oldest_kept = null;
         $dropped     = [];
+        $spared      = [];
+        $groups_out  = [];
         foreach ($units as $unit) {
             $session = $unit['session'];
-            if (null !== $session && in_array($session, $protected, true)) {
-                $kept_rows += $unit['n'];
+            if ($always_kept($unit)) {
+                $kept_rows += $unit['w'];
+                array_push($spared, ...$unit['ids']);
                 continue;
             }
             // Already partly deleted (a drop larger than one batch, or a
             // flat prune before this one): the rest goes too.
             $doomed = null !== $session && self::pruned_rows_for_session($session) > 0;
-            if (! $doomed && ! $full && $kept_rows + $unit['n'] <= $keep) {
-                $kept_rows += $unit['n'];
+            if (! $doomed && ! $full && $kept_rows + $unit['w'] <= $keep) {
+                $kept_rows += $unit['w'];
                 if (null === $session) {
                     $oldest_kept = $unit['last'];
+                    array_push($spared, ...$unit['ids']);
                 }
                 continue;
             }
@@ -1249,6 +1384,8 @@ class Snapshot_Store
             }
             if (null !== $session) {
                 $dropped[] = $unit;
+            } elseif ([] !== $unit['ids']) {
+                $groups_out[] = $unit['ids'];
             }
         }
 
@@ -1261,21 +1398,30 @@ class Snapshot_Store
             if ($reach >= self::PRUNE_BATCH_LIMIT) {
                 break;
             }
-            $names[] = $unit['session'];
+            $names[] = (string) $unit['session'];
             $reach  += $unit['n'];
         }
 
-        // Kept catch-all rows are always the newest ones (the walk keeps
-        // them only until the first unit that does not fit), so everything
-        // below the oldest kept one goes; with none kept, all of them go.
-        return [ 'sessions' => $names, 'loose_below' => $oldest_kept ?? PHP_INT_MAX ];
+        // Kept catch-all units are always the newest ones (the walk keeps
+        // them only until the first unit that does not fit), so every
+        // catch-all row from the oldest kept unit's newest row up is kept,
+        // and below it everything goes but the rows of a kept linked group
+        // (its older rows can sit below a dropped single write).
+        $below = $oldest_kept ?? PHP_INT_MAX;
+
+        return [
+            'sessions'     => $names,
+            'loose_below'  => $below,
+            'loose_kept'   => array_values(array_filter($spared, static fn (int $id): bool => $id < $below)),
+            'loose_groups' => $groups_out,
+        ];
     }
 
     /**
      * Delete one batch of what plan_prune() dropped, oldest rows first, and
      * record per session what went before anything is deleted.
      *
-     * @param array{sessions: string[], loose_below: int} $plan
+     * @param array{sessions: string[], loose_below: int, loose_kept: int[], loose_groups: array<int, array<int, int>>} $plan
      */
     private static function delete_planned(array $plan): int
     {
@@ -1284,25 +1430,32 @@ class Snapshot_Store
         $loose = self::LOOSE_SESSIONS;
 
         $sessions = $plan['sessions'];
+        $kept     = $plan['loose_kept'];
         $values   = [ $t ];
         array_push($values, ...$sessions);
         array_push($values, $loose[0], $loose[1], $plan['loose_below']);
+        array_push($values, ...$kept);
         $values[] = self::PRUNE_BATCH_LIMIT;
 
         // The planned sessions, when there are any, OR the loose rows below
-        // the oldest kept one: literal fragments and placeholders only, one
-        // %s per session (issue #1147).
+        // the oldest kept one but those of a kept linked group: literal
+        // fragments and placeholders only, one %s per session and one %d per
+        // kept row (issue #1147).
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- wpmcp_snapshots is this plugin's own table; every value is bound through the spread.
+        /** @var array<int, array<string, string>> $batch */
         $batch = (array) $wpdb->get_results($wpdb->prepare(
             'SELECT id, operation_id, session_id FROM %i WHERE '
                 . ([] !== $sessions ? 'session_id IN (' . implode(', ', array_fill(0, count($sessions), '%s')) . ') OR ' : '')
-                . '(session_id IN (%s, %s) AND id < %d) ORDER BY id ASC LIMIT %d',
+                . '(session_id IN (%s, %s) AND id < %d'
+                . ([] !== $kept ? ' AND id NOT IN (' . implode(', ', array_fill(0, count($kept), '%d')) . ')' : '')
+                . ') ORDER BY id ASC LIMIT %d',
             ...$values
         ), ARRAY_A);
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
         if ([] === $batch) {
             return 0;
         }
+        $batch = self::finish_groups($batch, $plan['loose_groups']);
 
         $ids         = [];
         $per_session = [];
@@ -1329,5 +1482,160 @@ class Snapshot_Store
         }
 
         return $deleted;
+    }
+
+    /**
+     * A batch that reached into a dropped linked group takes the rest of it
+     * (wpmcp-pro#915): the batch ends at PRUNE_BATCH_LIMIT rows by id, and a
+     * group cut there would leave a class row without some of its pages
+     * until the next write. A group is at most one class delete's pages
+     * plus its class row, so this exceeds the batch by less than one group.
+     *
+     * @param array<int, array<string, string>> $batch
+     * @param array<int, array<int, int>>       $groups
+     * @return array<int, array<string, string>>
+     */
+    private static function finish_groups(array $batch, array $groups): array
+    {
+        if ([] === $groups) {
+            return $batch;
+        }
+        $in = [];
+        foreach ($batch as $row) {
+            $in[ (int) ($row['id'] ?? 0) ] = true;
+        }
+        $missing = [];
+        foreach ($groups as $ids) {
+            if ([] !== array_intersect_key(array_flip($ids), $in)) {
+                foreach ($ids as $id) {
+                    if (! isset($in[ $id ])) {
+                        $missing[] = $id;
+                    }
+                }
+            }
+        }
+        if ([] === $missing) {
+            return $batch;
+        }
+
+        /** @var \wpdb $wpdb */
+        global $wpdb;
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- wpmcp_snapshots is this plugin's own table; one %d placeholder per id, bound through the spread.
+        /** @var array<int, array<string, string>> $rest */
+        $rest = (array) $wpdb->get_results($wpdb->prepare(
+            'SELECT id, operation_id, session_id FROM %i WHERE id IN (' . implode(', ', array_fill(0, count($missing), '%d')) . ')',
+            self::table_name(),
+            ...$missing
+        ), ARRAY_A);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+
+        return array_merge($batch, $rest);
+    }
+
+    /**
+     * The linked undo groups among the catch-all rows (wpmcp-pro#915), each
+     * as its live row ids, two or more. A global class write's row lists
+     * its page undo points (saved before it, so it is the group's newest
+     * row); each half of a theme switch names the other. Class rows are
+     * found anywhere by their object type, so the newest group larger than
+     * the cap is known wherever it sits. Theme option rows are only read
+     * from $from up (the newest catch-all rows the walk can keep): a pair
+     * wholly older than those is dropped whole by the cut below the oldest
+     * kept row anyway. A row that cannot be read is no group, only itself.
+     *
+     * @return list<non-empty-list<int>>
+     */
+    private static function linked_groups(int $from): array
+    {
+        /** @var \wpdb $wpdb */
+        global $wpdb;
+        $t     = self::table_name();
+        $loose = self::LOOSE_SESSIONS;
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- wpmcp_snapshots is this plugin's own table; pruning must see the live row set.
+        /** @var array<int, array<string, string>> $heads */
+        $heads = (array) $wpdb->get_results($wpdb->prepare(
+            'SELECT id, before_blob FROM %i WHERE session_id IN (%s, %s) AND (object_type = %s OR (object_type = %s AND id >= %d))',
+            $t,
+            $loose[0],
+            $loose[1],
+            self::LINKED_GROUP_TYPE,
+            'option',
+            $from
+        ), ARRAY_A);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        /** @var array<int, list<string>> $links */
+        $links = [];
+        foreach ($heads as $head) {
+            try {
+                $snapshot = Snapshot::unserialize($head['before_blob'] ?? '');
+            } catch (\RuntimeException $e) {
+                continue;
+            }
+            $data = is_array($snapshot['data'] ?? null) ? $snapshot['data'] : [];
+            if (self::LINKED_GROUP_TYPE === ($snapshot['object_type'] ?? null)) {
+                $ids = is_array($data[ self::LINKED_GROUP_KEY ] ?? null) ? $data[ self::LINKED_GROUP_KEY ] : [];
+            } else {
+                $ids = [ Theme_Switch_Snapshot::partner_id($snapshot) ];
+            }
+            $ids = array_values(array_filter($ids, static fn (mixed $id): bool => is_string($id) && '' !== $id));
+            if ([] !== $ids) {
+                $links[ (int) ($head['id'] ?? 0) ] = $ids;
+            }
+        }
+        if ([] === $links) {
+            return [];
+        }
+
+        $wanted = array_values(array_unique(array_merge(...array_values($links))));
+        $values = [ $t, $loose[0], $loose[1] ];
+        array_push($values, ...$wanted);
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- wpmcp_snapshots is this plugin's own table; one %s per operation id, bound through the spread.
+        /** @var array<int, array<string, string>> $found */
+        $found = (array) $wpdb->get_results($wpdb->prepare(
+            'SELECT id, operation_id FROM %i WHERE session_id IN (%s, %s) AND operation_id IN (' . implode(', ', array_fill(0, count($wanted), '%s')) . ')',
+            ...$values
+        ), ARRAY_A);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+        $row_of = [];
+        foreach ($found as $row) {
+            $row_of[ $row['operation_id'] ?? '' ] = (int) ($row['id'] ?? 0);
+        }
+
+        // Union the links: the two halves of a theme switch each name the
+        // other, so both land in one group.
+        /** @var array<int, int> $root */
+        $root = [];
+        $find = static function (int $id) use (&$root): int {
+            while (isset($root[ $id ]) && $root[ $id ] !== $id) {
+                $id = $root[ $id ];
+            }
+            return $id;
+        };
+        foreach ($links as $head_id => $ids) {
+            $root[ $head_id ] ??= $head_id;
+            foreach ($ids as $operation_id) {
+                if (! isset($row_of[ $operation_id ])) {
+                    continue; // Gone already: the group is what is left of it.
+                }
+                $member          = $row_of[ $operation_id ];
+                $root[ $member ] ??= $member;
+                $root[ $find($member) ] = $find($head_id);
+            }
+        }
+        /** @var array<int, list<int>> $by_root */
+        $by_root = [];
+        foreach (array_keys($root) as $id) {
+            $by_root[ $find($id) ][] = $id;
+        }
+        $groups = [];
+        foreach ($by_root as $ids) {
+            if (count($ids) > 1) {
+                $groups[] = $ids;
+            }
+        }
+
+        return $groups;
     }
 }

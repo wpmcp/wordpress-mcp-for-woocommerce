@@ -31,12 +31,26 @@ if (! defined('ABSPATH')) {
  * production) via its own filters (wpmcp_oauth_registration_rate_limit and
  * _window) so site owners can tune DCR abuse resistance independently of
  * tool-call throttling.
+ *
+ * A second counter, keyed global, shares that same window. Its default is
+ * 30 new registrations an hour for the whole site, tunable with
+ * wpmcp_oauth_registration_global_limit. Rotating the caller key cannot
+ * spend past it. Either budget being spent denies registration_rate_limited.
+ * Only attempts within the caller's own budget count toward the site-wide
+ * one, so a single caller cannot use it up for everyone else.
  */
 class Client_Registration
 {
-    private const DEFAULT_LIMIT  = 5;
-    private const DEFAULT_WINDOW = 3600;
-    private const KEY_PREFIX     = 'wpmcp_oauth_dcr_';
+    private const DEFAULT_LIMIT        = 5;
+    private const DEFAULT_GLOBAL_LIMIT = 30;
+    private const DEFAULT_WINDOW       = 3600;
+    private const KEY_PREFIX           = 'wpmcp_oauth_dcr_';
+
+    private const MAX_CLIENT_NAME_BYTES = 200;
+
+    private const MAX_REDIRECT_URIS = 10;
+
+    private const MAX_REDIRECT_URI_BYTES = 2048;
 
     /** Test seam: force the current time, mirroring Rate_Limiter's clock override. */
     private static $clock_override = null;
@@ -65,9 +79,15 @@ class Client_Registration
         if (! is_array($raw_redirect_uris)) {
             return self::deny('invalid_redirect_uri', 'redirect_uris must be an array of strings.');
         }
+        if (count($raw_redirect_uris) > self::MAX_REDIRECT_URIS) {
+            return self::deny('invalid_redirect_uri', 'At most 10 redirect_uris are allowed.');
+        }
         foreach ($raw_redirect_uris as $uri) {
             if (! is_string($uri) && ! is_numeric($uri)) {
                 return self::deny('invalid_redirect_uri', 'Every redirect_uri must be a string.');
+            }
+            if (strlen((string) $uri) > self::MAX_REDIRECT_URI_BYTES) {
+                return self::deny('invalid_redirect_uri', 'Every redirect_uri must be at most 2048 bytes.');
             }
         }
 
@@ -81,7 +101,13 @@ class Client_Registration
             }
         }
 
+        // The name is shown on the consent screen, so it gets the same
+        // 200-byte cap as a CIMD document's name and is stored as plain text.
         $client_name = is_scalar($params['client_name'] ?? null) ? (string) $params['client_name'] : '';
+        if (strlen($client_name) > self::MAX_CLIENT_NAME_BYTES) {
+            return self::deny('invalid_client_metadata', 'client_name must be at most 200 bytes.');
+        }
+        $client_name = sanitize_text_field($client_name);
 
         // Only a registration that adds a row is charged to the rate limit.
         // MCP clients re-run registration on every connect, and a repeat
@@ -193,6 +219,18 @@ class Client_Registration
     }
 
     /**
+     * Site-wide new registrations allowed in the current window. A filtered
+     * value that is not numeric falls back to the default of 30; zero or a
+     * negative number refuses every new registration.
+     */
+    private static function global_limit(): int
+    {
+        $limit = apply_filters('wpmcp_oauth_registration_global_limit', self::DEFAULT_GLOBAL_LIMIT);
+
+        return is_numeric($limit) ? (int) $limit : self::DEFAULT_GLOBAL_LIMIT;
+    }
+
+    /**
      * The registration window in seconds: 1 to Transients::MAX_TTL (7 days);
      * a filtered value that is not a positive number falls back to the
      * default hour.
@@ -210,16 +248,35 @@ class Client_Registration
         return $window > 0 ? min(\WPMCP\Transients::MAX_TTL, $window) : self::DEFAULT_WINDOW;
     }
 
-    /** True iff $client_key is still within its registration budget for the current window. */
+    /**
+     * True when both the per-key budget and the site-wide budget still have
+     * room. The site-wide counter is charged only for an attempt the per-key
+     * budget lets through, so one caller retrying past its own limit cannot
+     * spend the site's budget and lock every other client out of
+     * registration for the rest of the window (wpmcp-pro#526).
+     */
     private static function rate_limit_check(string $client_key): bool
     {
         $window = self::window();
-        $limit  = self::limit();
-        $now    = self::now();
-        $bucket = (int) floor($now / $window);
+        $bucket = (int) floor(self::now() / $window);
 
-        $transient = self::KEY_PREFIX . md5($client_key . ':' . $bucket);
-        $count     = (int) get_transient($transient);
+        if (! self::charge(md5($client_key . ':' . $bucket), self::limit(), $window)) {
+            return false;
+        }
+
+        return self::charge('global:' . $bucket, self::global_limit(), $window);
+    }
+
+    /**
+     * Increments one fixed-window counter, the transient KEY_PREFIX . $suffix,
+     * and reports whether it is still within $limit. The name is built here
+     * so every counter stays under KEY_PREFIX (Data_Registry, wpmcp-pro#667).
+     */
+    private static function charge(string $suffix, int $limit, int $window): bool
+    {
+        $transient = self::KEY_PREFIX . $suffix;
+        $stored    = get_transient($transient);
+        $count     = is_numeric($stored) ? (int) $stored : 0;
         $count++;
         \WPMCP\Transients::set($transient, $count, $window);
 

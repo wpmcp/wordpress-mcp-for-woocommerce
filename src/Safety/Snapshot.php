@@ -6,6 +6,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
+/** @api pro */
 class Snapshot
 {
     /**
@@ -16,6 +17,7 @@ class Snapshot
      * name. Dispatching here on $object_type, rather than on the PHP type of
      * $object_id, keeps the door open for future object types (e.g. users)
      * that might also use an int identifier but need different capture logic.
+     * @api pro
      */
     public static function capture(string $object_type, $object_id): array
     {
@@ -109,6 +111,9 @@ class Snapshot
         if (FunnelKit_Automations_Snapshot::TYPE === $object_type) {
             return FunnelKit_Automations_Snapshot::capture((string) $object_id);
         }
+        if (FunnelKit_Experiment_Snapshot::TYPE === $object_type) {
+            return FunnelKit_Experiment_Snapshot::capture(is_numeric($object_id) ? (int) $object_id : 0);
+        }
         if (Amelia_Rows_Snapshot::TYPE === $object_type) {
             return Amelia_Rows_Snapshot::capture((string) $object_id);
         }
@@ -139,10 +144,18 @@ class Snapshot
         if ('option_set' === $object_type) {
             return self::capture_option_set((string) $object_id);
         }
+        // A type a module declares with #[Snapshot_Type] (wpmcp-pro#377).
+        if (Module_Snapshots::is_module_type($object_type)) {
+            return Module_Snapshots::capture($object_type, $object_id);
+        }
         return self::capture_post($object_id);
     }
 
-    /** Post types ACF stores its own structure in, keyed by the prefix of the ACF key that names one. */
+    /**
+     * Post types ACF stores its own structure in, keyed by the prefix of the ACF key that names one.
+     *
+     * @api pro
+     */
     public const ACF_STRUCTURE_POST_TYPES = [
         'group_'     => 'acf-field-group',
         'post_type_' => 'acf-post-type',
@@ -186,6 +199,7 @@ class Snapshot
      * The database post that holds an ACF key, or null. Read from the live
      * table rather than through ACF's lookups, which cache key-to-ID answers
      * in the object cache: a snapshot must see the row, not a memo of it.
+     * @api pro
      */
     public static function acf_structure_root_id(string $key): ?int
     {
@@ -216,6 +230,7 @@ class Snapshot
      * $root plus every acf-field post beneath it, parents before children.
      *
      * @return int[]
+     * @api pro
      */
     public static function acf_structure_tree(int $root): array
     {
@@ -296,7 +311,11 @@ class Snapshot
         ];
     }
 
-    /** Build the option_set snapshot id for a list of option names. */
+    /**
+     * Build the option_set snapshot id for a list of option names.
+     *
+     * @api pro
+     */
     public static function option_set_id(array $names): string
     {
         $names = array_values(array_unique(array_filter(array_map('strval', $names), 'strlen')));
@@ -304,13 +323,21 @@ class Snapshot
         return implode(',', $names);
     }
 
-    /** @return string[] */
+    /**
+     * @return string[]
+     *
+     * @api pro
+     */
     public static function split_option_set_id(string $id): array
     {
         return array_values(array_filter(explode(',', $id), 'strlen'));
     }
 
-    /** Build the acf_options snapshot id for a set of field names on one options post_id. */
+    /**
+     * Build the acf_options snapshot id for a set of field names on one options post_id.
+     *
+     * @api pro
+     */
     public static function acf_options_id(string $post_id, array $names): string
     {
         $names = array_values(array_unique(array_map('strval', $names)));
@@ -318,7 +345,11 @@ class Snapshot
         return $post_id . '|' . implode(',', $names);
     }
 
-    /** @return array{0: string, 1: string[]} */
+    /**
+     * @return array{0: string, 1: string[]}
+     *
+     * @api pro
+     */
     public static function split_acf_options_id(string $id): array
     {
         $parts = explode('|', $id, 2);
@@ -332,6 +363,7 @@ class Snapshot
      * value rows beneath either.
      *
      * @return string[]
+     * @api pro
      */
     public static function acf_option_names(string $post_id, array $names): array
     {
@@ -379,6 +411,7 @@ class Snapshot
     /**
      * Cap on how many object assignments a term snapshot carries. See
      * capture_term(); exceeding it is recorded, never silently dropped.
+     * @api pro
      */
     public const MAX_TERM_OBJECTS = 5000;
 
@@ -441,6 +474,7 @@ class Snapshot
     /**
      * All in One SEO's per-object tables: kind => [table suffix, id column].
      * The terms table ships only with the paid plugin.
+     * @api pro
      */
     public const AIOSEO_TABLES = [
         'post' => ['aioseo_posts', 'post_id'],
@@ -475,7 +509,11 @@ class Snapshot
         ];
     }
 
-    /** The prefixed AIOSEO table and id column for a kind, or null for an unknown kind. */
+    /**
+     * The prefixed AIOSEO table and id column for a kind, or null for an unknown kind.
+     *
+     * @api pro
+     */
     public static function aioseo_table(string $kind): ?array
     {
         global $wpdb;
@@ -493,6 +531,7 @@ class Snapshot
      * tables.
      *
      * @return string[]
+     * @api pro
      */
     public static function aioseo_columns(string $kind): array
     {
@@ -516,6 +555,7 @@ class Snapshot
      * when the table does not exist on this site.
      *
      * @return array<int, array<string, string|null>>|null
+     * @api pro
      */
     public static function aioseo_rows(string $kind, int $id): ?array
     {
@@ -535,7 +575,11 @@ class Snapshot
         return array_values((array) $rows);
     }
 
-    /** Where Yoast SEO keeps every term's SEO fields, in one option. */
+    /**
+     * Where Yoast SEO keeps every term's SEO fields, in one option.
+     *
+     * @api pro
+     */
     public const YOAST_TAXONOMY_META_OPTION = 'wpseo_taxonomy_meta';
 
     /**
@@ -577,6 +621,7 @@ class Snapshot
      * the last colon would mis-key those terms.
      *
      * @return array{0: string, 1: string}
+     * @api pro
      */
     public static function split_term_key(string $key): array
     {
@@ -588,7 +633,11 @@ class Snapshot
         return [substr($key, 0, $at), substr($key, $at + 1)];
     }
 
-    /** Build the snapshot key for a term. */
+    /**
+     * Build the snapshot key for a term.
+     *
+     * @api pro
+     */
     public static function term_key(string $taxonomy, string $slug): string
     {
         return $taxonomy . ':' . $slug;
@@ -794,13 +843,25 @@ class Snapshot
         ];
     }
 
-    /** Comment columns that identify the commenter beyond the name they chose to show. */
+    /**
+     * Comment columns that identify the commenter beyond the name they chose to show.
+     *
+     * @api pro
+     */
     public const COMMENT_PERSONAL_FIELDS = [ 'comment_author_email', 'comment_author_IP', 'comment_agent' ];
 
-    /** Commentmeta that copies those fields (Akismet keeps the submitted comment verbatim). */
+    /**
+     * Commentmeta that copies those fields (Akismet keeps the submitted comment verbatim).
+     *
+     * @api pro
+     */
     public const COMMENT_PERSONAL_META = [ 'akismet_as_submitted' ];
 
-    /** What a redacted field reads as. */
+    /**
+     * What a redacted field reads as.
+     *
+     * @api pro
+     */
     public const REDACTED = '[redacted]';
 
     /**
@@ -810,6 +871,7 @@ class Snapshot
      * snapshot's row and the comments a post snapshot carries for its
      * resurrection. The stored snapshot keeps them, because a restore needs
      * the exact row; anything that reports on a snapshot uses this instead.
+     * @api pro
      */
     public static function without_personal_data(array $snapshot): array
     {
@@ -837,6 +899,7 @@ class Snapshot
      * them dropped. Reports pass nothing and read REDACTED; a restore for a
      * caller without moderate_comments passes '' so the fields land blank
      * (issue #362).
+     * @api pro
      */
     public static function redact_comment(array $row, string $replacement = self::REDACTED): array
     {
@@ -909,10 +972,18 @@ class Snapshot
         ];
     }
 
-    /** Files a child-theme scaffold writes, and therefore the only files its snapshot captures or its rollback touches. */
+    /**
+     * Files a child-theme scaffold writes, and therefore the only files its snapshot captures or its rollback touches.
+     *
+     * @api pro
+     */
     public const THEME_SCAFFOLD_FILES = ['style.css', 'functions.php'];
 
-    /** Largest pre-existing scaffold file captured inline; a scaffold file is a few hundred bytes. */
+    /**
+     * Largest pre-existing scaffold file captured inline; a scaffold file is a few hundred bytes.
+     *
+     * @api pro
+     */
     public const THEME_SCAFFOLD_MAX_BYTES = 1048576;
 
     /**
@@ -962,7 +1033,11 @@ class Snapshot
         ];
     }
 
-    /** A package directory name: what install-package-from-zip will create or replace. */
+    /**
+     * A package directory name: what install-package-from-zip will create or replace.
+     *
+     * @api pro
+     */
     public const PACKAGE_SLUG_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9._-]*$/';
 
     /**
@@ -1062,6 +1137,7 @@ class Snapshot
      * meant the safety net silently did not exist on SQLite-backed installs
      * while every test on MySQL passed. Base64 costs ~33% of an already
      * compressed payload and makes the column backend-agnostic.
+     * @api pro
      */
     public static function serialize(array $before): string
     {
@@ -1074,6 +1150,7 @@ class Snapshot
      * gzip, and they are still the only undo point those sites have, so they
      * must keep decoding: gzip's magic bytes (1f 8b) identify them
      * unambiguously, and they are not valid base64 output.
+     * @api pro
      */
     public static function unserialize(string $blob): array
     {

@@ -9,6 +9,7 @@ use WPMCP\Identity\Identity_Context;
 use WPMCP\Memory\Memory_Guard;
 use WPMCP\RateLimit\Rate_Limiter;
 use WPMCP\Safety\Operation_Context;
+use WPMCP\Safety\Session_Id;
 use WPMCP\Tools\Content\Content_Guard;
 
 if (! defined('ABSPATH')) {
@@ -20,6 +21,7 @@ if (! defined('ABSPATH')) {
  * governance decision to the audit log (see Governance::is_within_identity_scope()
  * and Governance_Audit_Log), on top of the pre-existing capability +
  * Governance gating (issue #50).
+ * @api pro
  */
 class Registrar
 {
@@ -83,13 +85,18 @@ class Registrar
      * The outermost tool call running right now, or 0 outside one. Lets a
      * hook tell work a wpmcp tool did from work anything else did in the
      * same request (issue #432: optimizing only the uploads the tools make).
+     * @api pro
      */
     public static function current_call(): int
     {
         return self::$depth > 0 ? self::$call_id : 0;
     }
 
-    /** @param Pro_Catalog|null $pro_catalog the Pro tool names this copy knows; null reads the build's list when first needed */
+    /**
+     * @param Pro_Catalog|null $pro_catalog the Pro tool names this copy knows; null reads the build's list when first needed
+     *
+     * @api pro
+     */
     public function __construct(?Pro_Catalog $pro_catalog = null)
     {
         $this->pro_catalog = $pro_catalog;
@@ -116,12 +123,33 @@ class Registrar
      * belt-and-braces refusal, not a licence check, and it is kept so that
      * an ability that somehow survived the prune still cannot register,
      * execute, or get a row and a write path on the ability grid.
+     * @api pro
      */
     public static function tier_permitted(string $tier): bool
     {
         return 'pro' !== $tier;
     }
 
+    /**
+     * The tier an ability needs: requires['tier'] when it declares one,
+     * else its own tier (wordpress-mcp#1674). Registration, execution, the
+     * availability report, the ability grid and Availability::explain() all
+     * ask ability_permitted(), so they cannot disagree about one ability.
+     * @api pro
+     */
+    public static function ability_tier(Ability $a): string
+    {
+        $tier = $a->requires['tier'] ?? null;
+        return is_string($tier) && '' !== $tier ? $tier : $a->tier;
+    }
+
+    /** tier_permitted() for one ability's tier (ability_tier()). @api pro */
+    public static function ability_permitted(Ability $a): bool
+    {
+        return self::tier_permitted(self::ability_tier($a));
+    }
+
+    /** @api pro */
     public function register(Ability $a): void
     {
         // Record the declaration BEFORE the tier/governance gates: the
@@ -130,8 +158,20 @@ class Registrar
         // itself (issue #161) rather than being handed a pre-narrowed one.
         // Only all()/get() feed the exposed MCP surface; declared() is a
         // display catalog and grants nothing.
+        // An ability whose requires names a plugin that is not loaded is
+        // held, not declared (wordpress-mcp#1114): it stays off tools/list
+        // and the ability grid, as a 2.0 module whose Requires is unmet does,
+        // and a call to it is told which plugin to activate (#790). One that
+        // declares a refusal code stays listed and is refused at call time.
+        if (self::ability_permitted($a) && ! isset($a->requires['refusal'])) {
+            $missing = self::unloaded_requirement($a);
+            if (null !== $missing) {
+                $this->hold_for_plugin($a, $missing['name']);
+                return;
+            }
+        }
         $this->declared[ $a->name ] = $a;
-        if (! self::tier_permitted($a->tier)) {
+        if (! self::ability_permitted($a)) {
             return;
         }
         if (! Governance::is_ability_enabled($a)) {
@@ -184,6 +224,7 @@ class Registrar
      *                                    caller has them; matching for
      *                                    post_id/post_type targets needs
      *                                    them, tool targets do not.
+     * @api pro
      */
     public function is_permitted(Ability $a, array $input = []): bool
     {
@@ -223,6 +264,7 @@ class Registrar
      * The decision and its audit row are is_permitted()'s own.
      *
      * @param array<string, mixed> $input As for is_permitted().
+     * @api pro
      */
     public function permission(Ability $a, array $input = []): bool|\WP_Error
     {
@@ -281,7 +323,11 @@ class Registrar
 
             return Availability::memory_blocked($a, $entry)->to_wp_error('', [ 'memory_entry' => $entry ]);
         }
-        if ('' === $reason || 'insufficient_scope' === $reason) {
+        // General access denials belong in the audit log, not an object refusal.
+        if (
+            in_array($reason, ['', 'insufficient_scope', 'tier', 'governance_disabled', 'identity_scope'], true)
+            || str_starts_with($reason, 'capability_missing:')
+        ) {
             return null;
         }
 
@@ -303,6 +349,7 @@ class Registrar
      * out there; inside execute() it is false on every version.
      *
      * @param array<string, mixed> $input As for is_permitted().
+     * @api pro
      */
     public function permission_callback(Ability $a, array $input = []): bool|\WP_Error
     {
@@ -356,6 +403,7 @@ class Registrar
      * @param mixed $permission The permission result so far.
      * @param mixed $name       The ability name.
      * @return mixed
+     * @api pro
      */
     public static function permission_result($permission, $name = '')
     {
@@ -373,6 +421,7 @@ class Registrar
      *
      * @param mixed        $result What execute() returned.
      * @param array<mixed> $input  The arguments it was given.
+     * @api pro
      */
     public static function explain_invalid_input(string $name, mixed $result, array $input): mixed
     {
@@ -398,6 +447,7 @@ class Registrar
         'wpmcp/delete-global-variable'     => [ 'wpmcp/list-global-variables', 'state_hash' ],
         'wpmcp/update-global-colors'       => [ 'wpmcp/get-global-settings', 'settings_hash' ],
         'wpmcp/update-global-typography'   => [ 'wpmcp/get-global-settings', 'settings_hash' ],
+        'wpmcp/update-kit-settings'        => [ 'wpmcp/get-global-settings', 'settings_hash' ],
         'wpmcp/replace-system-colors'      => [ 'wpmcp/get-global-settings', 'settings_hash' ],
         'wpmcp/replace-system-typography'  => [ 'wpmcp/get-global-settings', 'settings_hash' ],
         'wpmcp/update-page-settings'       => [ 'wpmcp/get-elementor-data', 'settings_hash' ],
@@ -407,6 +457,7 @@ class Registrar
      * The read tool and answer field a tool's expected_hash comes from.
      *
      * @return array{0: string, 1: string}
+     * @api pro
      */
     public static function hash_source(string $name): array
     {
@@ -425,6 +476,7 @@ class Registrar
      *
      * @param mixed        $result What execute() returned.
      * @param array<mixed> $input  The arguments it was given.
+     * @api pro
      */
     public static function invalid_input_refusal(?Ability $a, mixed $result, array $input): mixed
     {
@@ -461,6 +513,7 @@ class Registrar
      * tool left unregistered for that reason, call-tool and a direct call
      * answer the refusal instead of "no tool named"; for a registered one it
      * wins over an input refusal. Grants nothing and declares nothing.
+     * @api pro
      */
     public function check_site(string $name, string $tier, \Closure $check): void
     {
@@ -471,6 +524,7 @@ class Registrar
      * The refusal of the site check noted for $name, or null when there is
      * none, the site can run it, or this install's tier could not run it
      * anyway (the tier refusal is the one to give then).
+     * @api pro
      */
     public function unavailable_here(string $name): ?\WP_Error
     {
@@ -491,6 +545,7 @@ class Registrar
      *
      * @param mixed $result What execute() returned.
      * @return mixed
+     * @api pro
      */
     public static function explain_denial(string $name, $result)
     {
@@ -522,7 +577,7 @@ class Registrar
      */
     private static function capability_refusal(Ability $a, array $input): ?\WP_Error
     {
-        if (! self::tier_permitted($a->tier)) {
+        if (! self::ability_permitted($a)) {
             return null;
         }
         $capability = $a->capability;
@@ -562,29 +617,18 @@ class Registrar
     }
 
     /**
-     * Governance domains whose every tool needs one plugin loaded, keyed by
-     * domain: the plugin's name for the refusal, its slug for the error
-     * data, and the class or function that is present only while the plugin
-     * is active (issue #631). Named as strings: the directory build strips
-     * some of these integrations, and this core class must not name a class
-     * a build lacks.
+     * Test seam: per plugin slug an ability requires (Ability::$requires),
+     * stands in for whether that plugin is loaded. Every tool that needs a
+     * plugin declares it there (wordpress-mcp#1114); the per-domain list
+     * this replaced is gone. Integration dispatcher pairs answer
+     * integration_unavailable themselves, and Elementor tools that only read
+     * stored data need no plugin at all.
      *
-     * Integration dispatcher pairs are not listed: they answer
-     * integration_unavailable themselves, and their list-operations op works
-     * without the plugin. Neither is Elementor: its tools read stored
-     * Elementor data and detect the version without Elementor loaded, and
-     * each one that needs the runtime refuses with elementor_not_active.
-     *
-     * @var array<string, array{name: string, slug: string, class?: string, function?: string}>
+     * @var array<string, bool>
      */
-    private const PLUGIN_DOMAINS = [
-        'woocommerce' => [ 'name' => 'WooCommerce', 'slug' => 'woocommerce', 'class' => 'WooCommerce' ],
-        'acf'         => [ 'name' => 'Advanced Custom Fields', 'slug' => 'advanced-custom-fields', 'function' => 'acf_get_field_groups' ],
-    ];
-
-    /** @var array<string, bool> Test seam: per domain, stands in for whether its plugin is loaded. */
     private static array $plugin_loaded_for_tests = [];
 
+    /** @api pro */
     public static function set_plugin_loaded_for_tests(string $domain, ?bool $loaded): void
     {
         if (! defined('WPMCP_TESTING') || ! WPMCP_TESTING) {
@@ -597,35 +641,87 @@ class Registrar
         self::$plugin_loaded_for_tests[ $domain ] = $loaded;
     }
 
+    /** @api pro */
     public static function set_woocommerce_loaded_for_tests(?bool $loaded): void
     {
         self::set_plugin_loaded_for_tests('woocommerce', $loaded);
     }
 
-    /** Whether the plugin a domain depends on is loaded; true for a domain with none. */
-    private static function plugin_loaded(string $domain): bool
+    /**
+     * The first plugin $a->requires names that is not loaded, as its slug
+     * and name, or null (wordpress-mcp#1114). A requires['class'] or
+     * requires['function'] decides whether the plugin is loaded, so a Pro
+     * edition or fork that installs under another slug and defines the same
+     * API counts; without one, the slug must be active.
+     *
+     * @return array{slug: string, name: string}|null
+     */
+    private static function unloaded_requirement(Ability $a): ?array
     {
-        $dependency = self::PLUGIN_DOMAINS[ $domain ] ?? null;
-        if (null === $dependency) {
-            return true;
+        $plugins = is_array($a->requires['plugin'] ?? null) ? $a->requires['plugin'] : [];
+        foreach ($plugins as $slug => $name) {
+            $slug = (string) $slug;
+            if (! self::requirement_loaded($a, $slug)) {
+                return [ 'slug' => $slug, 'name' => is_scalar($name) ? (string) $name : $slug ];
+            }
         }
-        if (isset(self::$plugin_loaded_for_tests[ $domain ])) {
-            return self::$plugin_loaded_for_tests[ $domain ];
-        }
-        if (isset($dependency['class'])) {
-            return class_exists($dependency['class']);
-        }
-        return function_exists($dependency['function'] ?? '');
+        return null;
     }
 
     /**
-     * The plugin a domain's tools need, by name, when it is not loaded, or
-     * null when it is loaded or the domain needs none (issue #629: the
-     * availability report names it).
+     * Whether the plugin $slug, which $a requires, is loaded. Read by
+     * Availability::explain() too, so the explanation and the refusal agree.
+     * @api pro
+     */
+    public static function requirement_loaded(Ability $a, string $slug): bool
+    {
+        return self::requires_loaded($a->requires, $slug);
+    }
+
+    /**
+     * requirement_loaded() for a requires list with no Ability, so a screen
+     * that speaks for a group of tools asks the same question they do
+     * (Stage_First_Step and the Elementor write tools, wpmcp-pro#1093).
+     *
+     * @param array<mixed> $requires
+     * @api pro
+     */
+    public static function requires_loaded(array $requires, string $slug): bool
+    {
+        if (isset(self::$plugin_loaded_for_tests[ $slug ])) {
+            return self::$plugin_loaded_for_tests[ $slug ];
+        }
+        $class    = $requires['class'] ?? null;
+        $function = $requires['function'] ?? null;
+        if (is_string($class) && '' !== $class) {
+            return class_exists($class);
+        }
+        if (is_string($function) && '' !== $function) {
+            return function_exists($function);
+        }
+        return 'active' === Availability::plugin_state($slug);
+    }
+
+    /**
+     * Kept for the Pro API: no domain depends on a plugin any more, since
+     * each tool declares its plugin in requires (wordpress-mcp#1675). Use
+     * missing_plugin().
+     * @api pro
      */
     public static function missing_domain_plugin(string $domain): ?string
     {
-        return self::plugin_loaded($domain) ? null : self::PLUGIN_DOMAINS[ $domain ]['name'];
+        unset($domain);
+        return null;
+    }
+
+    /**
+     * The plugin $a's requires names, by name, when it is not loaded, or
+     * null (issue #629: the availability report names it; #1114).
+     * @api pro
+     */
+    public static function missing_plugin(Ability $a): ?string
+    {
+        return self::unloaded_requirement($a)['name'] ?? null;
     }
 
     /**
@@ -636,31 +732,37 @@ class Registrar
      * every callback, because a deactivated plugin (WooCommerce) leaves its
      * capabilities on the administrator role, so the permission check passes
      * and the callback would call functions that are not there. It never
-     * allows anything.
+     * allows anything. The plugin comes from $a->requires.
      */
     private static function plugin_missing(Ability $a): ?\WP_Error
     {
-        if (self::plugin_loaded($a->domain)) {
+        $missing = self::unloaded_requirement($a);
+        if (null === $missing) {
             return null;
         }
-        $dependency  = self::PLUGIN_DOMAINS[ $a->domain ];
         $unavailable = new Unavailable('plugin_missing', '', 'A site administrator installs and activates the plugin.', [ 'admin_url' => admin_url('plugins.php') ]);
+        $refusal     = $a->requires['refusal'] ?? null;
+        if (is_string($refusal) && '' !== $refusal && 'plugin_missing' !== $refusal) {
+            // The code and message the tool's handler answered before its
+            // check moved onto requires (wordpress-mcp#1672).
+            return $unavailable->attach(new \WP_Error($refusal, sprintf('%s is not active on this site.', $missing['name']), [ 'status' => 403, 'plugin' => $missing['slug'] ]));
+        }
 
         return $unavailable->attach(new \WP_Error(
             'plugin_missing',
             sprintf(
                 '%1$s is not active on this site, so %2$s cannot run. Install and activate %1$s, then try again.',
-                $dependency['name'],
+                $missing['name'],
                 $a->name
             ),
-            [ 'status' => 403, 'plugin' => $dependency['slug'] ]
+            [ 'status' => 403, 'plugin' => $missing['slug'] ]
         ));
     }
 
     /**
-     * plugin_missing() for Availability::explain() (issue #627): the
-     * refusal when the plugin the ability's domain depends on is not
-     * loaded, or null.
+     * plugin_missing() for callers outside the Registrar (issue #627): the
+     * refusal when a plugin the ability requires is not loaded, or null.
+     * @api pro
      */
     public static function domain_plugin_missing(Ability $a): ?\WP_Error
     {
@@ -672,6 +774,7 @@ class Registrar
      * $name is the one inside execute(). See is_permitted().
      *
      * @param mixed $name The ability name.
+     * @api pro
      */
     public static function note_invoked($name): void
     {
@@ -691,6 +794,7 @@ class Registrar
      * @template T
      * @param callable(): T $probe
      * @return T
+     * @api pro
      */
     public static function quietly(callable $probe)
     {
@@ -714,6 +818,7 @@ class Registrar
      * itself still goes through is_permitted() and is audited as always.
      *
      * @param array<string, mixed> $input As for is_permitted().
+     * @api pro
      */
     public function would_permit(Ability $a, array $input = []): bool
     {
@@ -722,7 +827,7 @@ class Registrar
 
     /**
      * Null when the ability is permitted for the current caller, otherwise
-     * the audit reason ('' for a capability/tier/governance/identity denial,
+     * the audit reason ('tier', 'capability_missing:<cap>', 'governance_disabled', 'identity_scope',
      * 'private-post' for an input naming a plugin-private post or post type,
      * 'post-capability' for a post the caller may not read, edit or delete,
      * 'protected-post' for password-protected content the caller may not
@@ -744,13 +849,17 @@ class Registrar
             return 'insufficient_scope';
         }
 
-        $allowed = self::tier_permitted($a->tier)
-            && current_user_can($a->capability)
-            && Governance::is_ability_enabled($a)
-            && Governance::is_within_identity_scope($a);
-
-        if (! $allowed) {
-            return '';
+        if (! self::ability_permitted($a)) {
+            return 'tier';
+        }
+        if (! current_user_can($a->capability)) {
+            return 'capability_missing:' . $a->capability;
+        }
+        if (! Governance::is_ability_enabled($a)) {
+            return 'governance_disabled';
+        }
+        if (! Governance::is_within_identity_scope($a)) {
+            return 'identity_scope';
         }
 
         // Every post and post type the input names: plugin-private and
@@ -779,7 +888,11 @@ class Registrar
         return null;
     }
 
-    /** @return Ability[] */
+    /**
+     * @return Ability[]
+     *
+     * @api pro
+     */
     public function all(): array
     {
         return array_values($this->abilities);
@@ -797,6 +910,7 @@ class Registrar
      * governance-disabled rows, which are the ones an admin can act on.
      *
      * @return Ability[]
+     * @api pro
      */
     public function declared(): array
     {
@@ -804,9 +918,22 @@ class Registrar
     }
 
     /**
+     * One ability by name, whether registered, declared but not registered
+     * (tier, governance) or held for its plugin; null when this registrar
+     * never saw it. Grants nothing: for reading what an ability declares,
+     * such as its opt-in gate (Opt_In_Gates, wordpress-mcp#1673).
+     * @api pro
+     */
+    public function find(string $name): ?Ability
+    {
+        return $this->abilities[ $name ] ?? $this->declared[ $name ] ?? $this->held_for_plugin[ $name ]['ability'] ?? null;
+    }
+
+    /**
      * Look up one registered ability by name. Used by the meta-tools
      * (issue #79): list-tools/get-tool-schema read the registered contract,
      * and call-tool allowlists dispatch to wpmcp's own surface with it.
+     * @api pro
      */
     public function get(string $name): ?Ability
     {
@@ -826,6 +953,7 @@ class Registrar
      * (issue #1036). Grants nothing.
      *
      * @param array<string, array{name: string, several: bool}> $operations
+     * @api pro
      */
     public function hold_for_plugin(Ability $a, string $plugin, bool $several = false, array $operations = [], ?\Closure $unknown_operation = null): void
     {
@@ -838,6 +966,7 @@ class Registrar
      * availability report (issue #629).
      *
      * @return array<string, array{ability: Ability, plugin: string, several: bool}>
+     * @api pro
      */
     public function held(): array
     {
@@ -859,11 +988,12 @@ class Registrar
      * tool stays unregistered and unreachable.
      *
      * @param array<string, mixed> $arguments the call's arguments, if any
+     * @api pro
      */
     public function plugin_inactive(string $name, array $arguments = []): ?\WP_Error
     {
         $held = $this->held_for_plugin[ $name ] ?? null;
-        if (null === $held || isset($this->abilities[ $name ]) || ! self::tier_permitted($held['ability']->tier)) {
+        if (null === $held || isset($this->abilities[ $name ]) || ! self::ability_permitted($held['ability'])) {
             return null;
         }
 
@@ -927,6 +1057,7 @@ class Registrar
      * tool name (issue #876). Null when no held pair has that tool name.
      *
      * @param array<string, mixed> $arguments the call's arguments, if any
+     * @api pro
      */
     public function plugin_inactive_for_tool(string $tool_name, array $arguments = []): ?\WP_Error
     {
@@ -950,6 +1081,7 @@ class Registrar
      * unknown. Grants nothing.
      *
      * @param array<mixed> $arguments the call's arguments, if any
+     * @api pro
      */
     public function hidden_for_tool(string $tool_name, array $arguments = []): ?\WP_Error
     {
@@ -975,11 +1107,12 @@ class Registrar
      * operation toggle, or one of the wpmcp_*_enabled filters) and where
      * to switch it back on, instead of the "not registered" answer an
      * unknown name gets. Grants nothing: the tool stays unregistered.
+     * @api pro
      */
     public function governance_disabled(string $name): ?\WP_Error
     {
         $declared = $this->declared[ $name ] ?? null;
-        if (null === $declared || isset($this->abilities[ $name ]) || ! self::tier_permitted($declared->tier)) {
+        if (null === $declared || isset($this->abilities[ $name ]) || ! self::ability_permitted($declared)) {
             return null;
         }
         $layer = Governance::explain($declared)['layer'];
@@ -1085,7 +1218,11 @@ class Registrar
                 ++self::$call_id;
             }
             try {
-                $result = ($a->handler)(...$args);
+                // Guarded: a handler that throws inside an in-process REST
+                // request, or leaves a source pushed, cannot leave it on
+                // Call_Source's stack for the rest of the request (2.3.0).
+                $handler = $a->handler;
+                $result  = \WPMCP\Governance\Call_Source::guard(static fn () => is_callable($handler) ? $handler(...$args) : throw new \LogicException('The handler of ' . $a->name . ' is not callable.'));
                 if (1 === self::$depth && ! is_wp_error($result)) {
                     /**
                      * Filters an outermost tool call's successful result
@@ -1131,6 +1268,15 @@ class Registrar
                 --self::$depth;
             }
 
+            // A write recorded under its connection's automatic session
+            // (wpmcp-pro#597) says which, so the AI can undo it with
+            // rollback-session (wpmcp-pro#598).
+            $session = Operation_Context::session_of(Operation_Context::since($mark)) ?? '';
+            $report  = 0 === self::$depth && str_starts_with($session, Session_Id::CONNECTION_PREFIX);
+            if ($report && is_array($result) && ! array_key_exists('session_id', $result)) {
+                $result['session_id'] = $session;
+            }
+
             $this->record_outcome(
                 $a,
                 $client,
@@ -1154,6 +1300,7 @@ class Registrar
      * answers as before.
      *
      * @param mixed $input The call's arguments.
+     * @api pro
      */
     public static function undeclared_args_refusal(Ability $a, mixed $input): ?\WP_Error
     {
@@ -1247,6 +1394,7 @@ class Registrar
      * A message as plain text for the MCP wire (issue #724): the HTML
      * special characters esc_html() encodes, decoded once, so a message a
      * tool escaped reads as it was written.
+     * @api pro
      */
     public static function plain_text(string $message): string
     {

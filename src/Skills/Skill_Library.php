@@ -66,20 +66,38 @@ if (! defined('ABSPATH')) {
  *
  * Read-only and stateless: no options, no database, no writes. The parsed
  * index is memoized per request and can be dropped with reset().
+ * @api pro
  */
 class Skill_Library
 {
-    /** Hard cap on a single SKILL.md, so get-skill can promise exact content. */
+    /**
+     * Hard cap on a single SKILL.md, so get-skill can promise exact content.
+     *
+     * @api pro
+     */
     public const MAX_FILE_BYTES = 65536;
 
-    /** Bounds on the two frontmatter fields that land in tools/list-sized payloads. */
+    /**
+     * Bounds on the two frontmatter fields that land in tools/list-sized payloads.
+     *
+     * @api pro
+     */
     public const MAX_NAME_LENGTH        = 80;
+    /** @api pro */
     public const MAX_DESCRIPTION_LENGTH = 500;
 
-    /** Upper bound on catalog size, so a runaway custom directory cannot blow up a listing. */
+    /**
+     * Upper bound on catalog size, so a runaway custom directory cannot blow up a listing.
+     *
+     * @api pro
+     */
     public const MAX_SKILLS = 250;
 
-    /** Directory name under wp-content scanned as the default site-custom source. */
+    /**
+     * Directory name under wp-content scanned as the default site-custom source.
+     *
+     * @api pro
+     */
     public const CUSTOM_DIRNAME = 'wpmcp-skills';
 
     /** @var array<string, array<string, mixed>>|null slug => parsed record. */
@@ -91,10 +109,18 @@ class Skill_Library
     /** @var array<string, array{available: ?bool, operations: array<string, bool>}> ability => catalog_of(), per index build. */
     private static array $operation_cache = [];
 
-    /** Shape of one `requires_any` entry: an ability, optionally `#operation`. */
+    /**
+     * Shape of one `requires_any` entry: an ability, optionally `#operation`.
+     *
+     * @api pro
+     */
     public const REQUIREMENT_PATTERN = '~^[a-z0-9-]+/[a-z0-9-]+(?:#[a-z0-9-]+)?$~';
 
-    /** Drop the memoized index. Used by tests and by the admin screen after a change. */
+    /**
+     * Drop the memoized index. Used by tests and by the admin screen after a change.
+     *
+     * @api pro
+     */
     public static function reset(): void
     {
         self::$index           = null;
@@ -102,7 +128,11 @@ class Skill_Library
         self::$operation_cache = [];
     }
 
-    /** The bundled starter library shipped inside the plugin. */
+    /**
+     * The bundled starter library shipped inside the plugin.
+     *
+     * @api pro
+     */
     public static function bundled_dir(): string
     {
         return __DIR__ . '/library';
@@ -115,6 +145,7 @@ class Skill_Library
      * directory an override mechanism and not just an append.
      *
      * @return array<int, array{id: string, label: string, path: string}>
+     * @api pro
      */
     public static function sources(): array
     {
@@ -156,6 +187,7 @@ class Skill_Library
      * listing view strips it.
      *
      * @return array<string, array<string, mixed>>
+     * @api pro
      */
     public static function index(): array
     {
@@ -196,6 +228,7 @@ class Skill_Library
      * Catalog entries without bodies, in slug order: what list-skills serves.
      *
      * @return array<int, array<string, mixed>>
+     * @api pro
      */
     public static function all(): array
     {
@@ -211,6 +244,7 @@ class Skill_Library
      * slug is a lookup key into the scanned index, never a path fragment.
      *
      * @return array<string, mixed>|null
+     * @api pro
      */
     public static function get(string $slug): ?array
     {
@@ -231,6 +265,7 @@ class Skill_Library
      * instead of silently missing from an agent's catalog.
      *
      * @return array<int, array{path: string, errors: string[]}>
+     * @api pro
      */
     public static function invalid(): array
     {
@@ -243,6 +278,7 @@ class Skill_Library
      * the document has no frontmatter block at all.
      *
      * @return array{frontmatter: array<string, mixed>, body: string}|null
+     * @api pro
      */
     public static function parse(string $raw): ?array
     {
@@ -275,6 +311,7 @@ class Skill_Library
      *
      * @param array<string, mixed> $frontmatter
      * @return string[]
+     * @api pro
      */
     public static function validate(array $frontmatter, string $body): array
     {

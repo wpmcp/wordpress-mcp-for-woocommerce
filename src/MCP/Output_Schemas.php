@@ -21,7 +21,8 @@ if (! defined('ABSPATH')) {
  *    bytes a tool) and never wrong.
  *  - A detailed contract for the tools whose results are fixed records a
  *    client can act on without parsing text: the backup and CLI job tools,
- *    which are also the tools that run as Tasks.
+ *    which are also the tools that run as Tasks, and the most used read
+ *    tools (read_tools(), wordpress-mcp#1136).
  *
  * The schemas are applied at the wire, on the tools/list the client sees,
  * and deliberately NOT handed to wp_register_ability() as output_schema:
@@ -267,7 +268,7 @@ final class Output_Schemas
         $dispatched['properties']['command'] = [ 'type' => 'string' ];
         $dispatched['properties']['timeout'] = [ 'type' => 'integer' ];
 
-        return [
+        return self::read_tools() + [
             'wpmcp/trigger-backup'    => $triggered,
             'wpmcp/cancel-backup-job' => $handle,
             'wpmcp/get-backup-status' => $backup_job,
@@ -277,6 +278,82 @@ final class Output_Schemas
             'wpmcp/get-cli-job'       => $cli_job,
             'wpmcp/list-cli-jobs'     => self::listing($cli_job),
         ];
+    }
+
+    /**
+     * Detailed contracts for the most used read tools (wordpress-mcp#1136,
+     * ranked in #1714), batches 1 to 4 (#1715 to #1718). Kept compact: the
+     * fields a client acts on, with only the fields every result has marked
+     * required, so the schema never promises more than the tool returns.
+     *
+     * @return array<string,array<string,mixed>>
+     */
+    private static function read_tools(): array
+    {
+        $s    = [ 'type' => 'string' ];
+        $i    = [ 'type' => 'integer' ];
+        $b    = [ 'type' => 'boolean' ];
+        $o    = [ 'type' => 'object' ];
+        $list = static fn (array $item): array => [ 'type' => 'array', 'items' => $item ];
+
+        $post = self::record([ 'post_id' => $i, 'post_type' => $s, 'title' => $s, 'status' => $s, 'permalink' => $s ], [ 'post_id', 'title', 'status' ]);
+        $skill_fields = [ 'slug' => $s, 'name' => $s, 'description' => $s, 'tier' => $s, 'tags' => $list($s), 'available' => $b ];
+        $skill        = self::record($skill_fields, [ 'slug', 'name' ]);
+        $hit  = self::record([ 'object_type' => $s, 'object_id' => $i, 'title' => $s, 'score' => [ 'type' => 'number' ], 'snippet' => $s ], [ 'object_type', 'object_id' ]);
+
+        return [
+            'wpmcp/list-posts'         => self::record([ 'posts' => $list($post), 'total' => $i, 'pages' => $i, 'page' => $i ], [ 'posts', 'total', 'pages', 'page' ]),
+            // ChatGPT's search and fetch (wpmcp-pro#240), as OpenAI's MCP docs give them.
+            'wpmcp/search'             => self::record([ 'results' => $list(self::record([ 'id' => $s, 'title' => $s, 'url' => $s ], [ 'id', 'title', 'url' ])) ], [ 'results' ]),
+            'wpmcp/fetch'              => self::record([ 'id' => $s, 'title' => $s, 'text' => $s, 'url' => $s, 'metadata' => $o ], [ 'id', 'title', 'text', 'url' ]),
+            'wpmcp/search-content'     => self::record([ 'query' => $s, 'results' => $list($hit), 'count' => $i, 'total' => $i, 'truncated' => $b ], [ 'query', 'results', 'count', 'total' ]),
+            'wpmcp/list-plugins'       => self::record([ 'plugins' => $list(self::record([ 'file' => $s, 'name' => $s, 'version' => $s, 'active' => $b, 'update_available' => $b ], [ 'file', 'name', 'active' ])) ], [ 'plugins' ]),
+            'wpmcp/get-site-context'   => self::record([ 'site' => $o, 'wordpress_version' => $s, 'php_version' => $s, 'theme' => $o, 'plugins' => $o, 'post_types' => $list($o), 'is_multisite' => $b, 'wpmcp' => $o ], [ 'site', 'wordpress_version', 'theme', 'plugins', 'wpmcp' ]),
+            'wpmcp/get-elementor-data' => self::record([ 'post_id' => $i, 'elements' => $list($o), 'total_elements' => $i, 'returned_elements' => $i, 'truncated' => $b, 'data_hash' => $s ], [ 'post_id', 'elements', 'data_hash' ]),
+            'wpmcp/list-operations'    => self::record([ 'operations' => $list($o), 'total_count' => $i ], [ 'operations', 'total_count' ]),
+            'wpmcp/scan-security'      => self::record([ 'summary' => self::record([ 'score' => $i, 'grade' => $s, 'counts' => $o ], [ 'score', 'grade' ]), 'sections' => $o, 'scan_meta' => $o ], [ 'summary', 'sections', 'scan_meta' ]),
+            'wpmcp/get-rendered-html'  => self::record([ 'final_url' => $s, 'status_code' => $i, 'mode' => [ 'type' => 'string', 'enum' => [ 'html', 'stripped', 'text' ] ], 'total_bytes' => $i, 'chunk_count' => $i, 'offset' => $i, 'content_hash' => $s, 'content' => $s ], [ 'final_url', 'status_code', 'mode', 'total_bytes', 'chunk_count', 'content' ]),
+            'wpmcp/get-seo-meta'       => self::record([ 'post_id' => $i, 'title' => $s, 'description' => $s, 'focus_keyword' => $s, 'canonical' => $s, 'noindex' => $b ], [ 'post_id' ]),
+            // Batch 2 (#1716).
+            'wpmcp/get-connection-info'   => self::record([ 'endpoint' => $s, 'application_passwords_available' => $b, 'auth' => $o, 'clients' => $o ], [ 'endpoint', 'auth', 'clients' ]),
+            'wpmcp/list-tool-catalog'     => self::record([ 'domains' => $o, 'summary' => $o, 'total' => $i ], [ 'domains', 'total' ]),
+            'wpmcp/list-skills'           => self::record([ 'skills' => $list($skill), 'count' => $i ], [ 'skills', 'count' ]),
+            'wpmcp/get-skill'             => self::record($skill_fields + [ 'body' => $s ], [ 'slug', 'name', 'body' ]),
+            'wpmcp/parse-blocks'          => self::record([ 'blocks' => $list(self::record([ 'innerHTML' => $s, 'innerBlocks' => $list($o) ], [ 'innerHTML' ])), 'content_hash' => $s ], [ 'blocks', 'content_hash' ]),
+            'wpmcp/analyze-performance'   => self::record([ 'target' => $o, 'summary' => self::record([ 'score' => $i, 'grade' => $s, 'counts' => $o ], [ 'score', 'grade' ]), 'sections' => $o ], [ 'target', 'summary', 'sections' ]),
+            'wpmcp/memory-recall'         => self::record([ 'guidance' => $list($o), 'sessions' => $list($o), 'enforced' => $list($o), 'pending_count' => $i ], [ 'guidance', 'sessions', 'enforced', 'pending_count' ]),
+            'wpmcp/detect-builder'        => self::record([ 'post_id' => $i, 'builder' => $s ], [ 'post_id', 'builder' ]),
+            'wpmcp/list-languages'        => self::record([ 'languages' => $list($o) ], [ 'languages' ]),
+            'wpmcp/get-post-translations' => self::record([ 'post_id' => $i, 'translations' => $o ], [ 'post_id', 'translations' ]),
+            // Batch 3 (#1717).
+            'wpmcp/get-preview-link' => self::record([ 'post_id' => $i, 'status' => $s, 'preview_url' => $s ], [ 'post_id', 'status', 'preview_url' ]),
+            'wpmcp/get-user'         => self::record([ 'id' => $i, 'username' => $s, 'display_name' => $s, 'email' => $s, 'roles' => $list($s), 'is_admin' => $b ], [ 'id', 'username', 'roles' ]),
+            'wpmcp/get-cache-status' => self::record([ 'object_cache' => $o, 'opcache' => $o, 'page_cache' => $o ], [ 'object_cache', 'opcache', 'page_cache' ]),
+            'wpmcp/get-product'      => self::record([ 'id' => $i, 'name' => $s, 'sku' => $s, 'type' => $s, 'status' => $s, 'price' => $s, 'permalink' => $s ], [ 'id', 'name', 'type', 'status' ]),
+            'wpmcp/list-patterns'    => self::record([ 'patterns' => $list(self::record([ 'name' => $s, 'title' => $s, 'categories' => $list($s) ], [ 'name' ])) ], [ 'patterns' ]),
+            'wpmcp/get-post'         => self::record([ 'post_id' => $i, 'post_type' => $s, 'title' => $s, 'status' => $s, 'content' => $s, 'permalink' => $s ], [ 'post_id', 'post_type', 'title', 'status', 'content' ]),
+            // Batch 4 (#1718).
+            'wpmcp/get-site-health'           => self::record([ 'cached' => $b, 'summary' => self::record([ 'good' => $i, 'recommended' => $i, 'critical' => $i ], [ 'good', 'recommended', 'critical' ]), 'results' => $list($o) ], []),
+            'wpmcp/get-governance-settings'   => self::record([ 'site_wide' => $s, 'auto_enable_new_tools' => $b ], [ 'ability', 'domain', 'operation', 'site_wide', 'auto_enable_new_tools' ]),
+            'wpmcp/list-governance-audit-log' => self::record([ 'entries' => $list($o) ], [ 'entries' ]),
+            'wpmcp/get-page'                  => self::record([ 'id' => $i, 'title' => $s, 'content' => $s, 'is_elementor' => $b ], [ 'id', 'title', 'content', 'is_elementor' ]),
+            'wpmcp/list-revisions'            => self::record([ 'revisions' => $list(self::record([ 'revision_id' => $i, 'author_id' => $i, 'date' => $s, 'excerpt' => $s ], [ 'revision_id', 'date' ])) ], [ 'revisions' ]),
+            'wpmcp/list-users'                => self::record([ 'users' => $list(self::record([ 'id' => $i, 'username' => $s, 'roles' => $list($s) ], [ 'id', 'username', 'roles' ])), 'total' => $i, 'page' => $i ], [ 'users', 'total', 'page' ]),
+            'wpmcp/list-products'             => self::record([ 'products' => $list(self::record([ 'id' => $i, 'name' => $s, 'sku' => $s, 'type' => $s, 'status' => $s, 'price' => $s ], [ 'id', 'name', 'type', 'status' ])), 'total' => $i, 'page' => $i ], [ 'products', 'total', 'page' ]),
+            'wpmcp/list-orders'               => self::record([ 'orders' => $list(self::record([ 'id' => $i, 'number' => $s, 'status' => $s, 'currency' => $s ], [ 'id', 'status' ])), 'total' => $i, 'page' => $i ], [ 'orders', 'total', 'page' ]),
+            'wpmcp/get-widget-schema'         => self::record([ 'widget_name' => $s, 'curated' => $b ], [ 'widget_name', 'curated' ]),
+            'wpmcp/find-element'              => self::record([ 'post_id' => $i, 'matches' => $list(self::record([ 'element_id' => $s, 'el_type' => $s ], [ 'element_id', 'el_type' ])), 'match_count' => $i, 'data_hash' => $s ], [ 'post_id', 'matches', 'match_count', 'data_hash' ]),
+        ];
+    }
+
+    /**
+     * @param array<string,array<string,mixed>> $properties
+     * @param list<string>                      $required
+     * @return array<string,mixed>
+     */
+    private static function record(array $properties, array $required): array
+    {
+        return [ 'type' => 'object', 'properties' => $properties, 'required' => $required ];
     }
 
     /**

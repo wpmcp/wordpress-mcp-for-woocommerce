@@ -6,6 +6,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
+/** @api pro */
 class Safe_Mutation
 {
     /**
@@ -44,16 +45,23 @@ class Safe_Mutation
      *    captured or written. A caller that checked an expected hash before
      *    the lock rechecks it here, so a WPMCP write that landed while this
      *    one waited for the lock is never overwritten.
+     * @api pro
      */
     public static function run(array $context, callable $mutation, ?callable $verify = null): array
     {
+        // A write that names no session records under its connection's own
+        // session, so one chat's writes undo together (wpmcp-pro#597).
+        if (is_string($context['session_id'] ?? null)) {
+            $context['session_id'] = Session_Id::record_under($context['session_id']);
+        }
+
         // Every WPMCP write of a post or option holds that object's mutation
         // lock from the edit-lock check to the end of any automatic recovery
         // (wpmcp-pro#225, Object_Lock), so a competing WPMCP write or undo
         // waits instead of interleaving. External writers take no part.
         $type = is_string($context['object_type'] ?? null) ? $context['object_type'] : '';
         $id   = $context['object_id'] ?? null;
-        if (! Conflict_State::supports($type) || ! (is_int($id) || is_string($id))) {
+        if (! Conflict_State::supports($type, $id) || ! (is_int($id) || is_string($id))) {
             return self::run_unlocked($context, $mutation, $verify);
         }
 
@@ -97,7 +105,7 @@ class Safe_Mutation
         // Noted only now that the snapshot is persisted: observers wrapping
         // the call (MCP\Request_Log rows, issue #134) link to this id as an
         // undo point, so it must never be advertised before it exists.
-        Operation_Context::note($operation_id);
+        Operation_Context::note($op_id, is_string($context['session_id'] ?? null) ? $context['session_id'] : '');
         Snapshot_Store::prune();
 
         // Terms the write creates as a side effect (wp_set_object_terms()
@@ -215,6 +223,7 @@ class Safe_Mutation
         }
     }
 
+    /** @api pro */
     public static function restore(array $snapshot): void
     {
         Rollback_Service::apply_snapshot($snapshot);

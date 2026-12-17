@@ -20,6 +20,7 @@ use WPMCP\Admin\Connection\Instructions_View;
 use WPMCP\Admin\Connection\Provisioned;
 use WPMCP\Admin\Connection\Sign_In;
 use WPMCP\Admin\Connection\Snippet_View;
+use WPMCP\Admin\Connection\Stage_First_Step;
 use WPMCP\Admin\Connection\Wp_Activity_Store;
 use WPMCP\Admin\Connection\Wp_Evidence_Source;
 use WPMCP\Auth\Client_Access;
@@ -414,6 +415,7 @@ class Connection_Page
         Management_Access::add_handler('admin_post_wpmcp_download_bundle', [$this, 'download_bundle']);
         Management_Access::add_handler('wp_ajax_' . self::AJAX_CREATE, [$this, 'ajax_create']);
         Management_Access::add_handler('wp_ajax_' . self::AJAX_CHECK, [$this, 'ajax_check']);
+        Management_Access::add_handler('admin_post_wpmcp_dismiss_stage_first_step', [$this, 'dismiss_stage_first_step']);
         add_action('admin_enqueue_scripts', [$this, 'enqueue_assets']);
         add_filter('rest_post_dispatch', [Activity_Hook::class, 'on_rest_post_dispatch'], 99, 3);
     }
@@ -422,6 +424,12 @@ class Connection_Page
     public function ajax_create(): void
     {
         $this->ajax()->create();
+    }
+
+    /** admin-post: hide the stage-first step for this user (Stage_First_Step::handle_dismiss()). */
+    public function dismiss_stage_first_step(): void
+    {
+        (new Stage_First_Step())->handle_dismiss();
     }
 
     /** admin-ajax: check a connection (Connection_Ajax::check()). */
@@ -904,6 +912,22 @@ class Connection_Page
                     /* translators: %s: site address */
                     __('This screen connects apps to this site (%s). Each site in the network has its own address and its own connections. An application password belongs to the user, not the site, so it also signs in to other network sites where that user has a role.', 'safe-mcp-for-woocommerce'),
                     home_url('/')
+                ))
+            );
+        }
+
+        // Near the OAuth client cap (80 of the default 100) the owner is
+        // told before registrations start failing (wpmcp-pro#532).
+        $clients = Client_Store::count();
+        $cap     = Client_Store::max_clients();
+        if ($cap > 0 && $clients * 5 >= $cap * 4) {
+            printf(
+                '<div class="notice notice-warning"><p>%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: 1: registered OAuth clients, 2: the most this site allows */
+                    __('%1$d of %2$d OAuth clients are registered. Unused clients are removed after a day.', 'safe-mcp-for-woocommerce'),
+                    $clients,
+                    $cap
                 ))
             );
         }

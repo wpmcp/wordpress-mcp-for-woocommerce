@@ -567,6 +567,29 @@ class Content_Guard
     }
 
     /**
+     * The meta keys a caller who cannot edit the post may read, or null
+     * when the caller can edit it and nothing is narrowed (wpmcp-pro#550).
+     * As in core's REST API, only meta registered with show_in_rest for the
+     * post's type (or for every type) is shown to such a caller.
+     *
+     * @return array<string, true>|null
+     */
+    public static function readable_meta_keys(\WP_Post $post): ?array
+    {
+        if (current_user_can('edit_post', $post->ID)) {
+            return null;
+        }
+        $registered = get_registered_meta_keys('post', $post->post_type) + get_registered_meta_keys('post', '');
+        $keys       = [];
+        foreach ($registered as $key => $args) {
+            if (false !== $args['show_in_rest']) {
+                $keys[ (string) $key ] = true;
+            }
+        }
+        return $keys;
+    }
+
+    /**
      * Why the current user may not act on a post an integration pack
      * operation names in its args, or null (issue #450). The rule is
      * input_denial()'s for one post:
@@ -638,14 +661,33 @@ class Content_Guard
      * user may read, following core's read_post: published rows of each
      * type, the caller's own rows, private rows with the type's
      * read_private_posts, and other users' drafts, pending and scheduled
-     * rows with the type's edit_others_posts. Attachments inherit their
-     * status and are listed as the media library lists them. Empty when the
-     * caller may read every row of every type given.
+     * rows with the type's edit_others_posts. An attachment follows its
+     * parent post (wpmcp-pro#555): unattached media, media whose parent row
+     * is gone and media on a parent the caller may read are listed, media on
+     * another user's draft or private post is not. Empty when the caller may
+     * read every row of every type given.
      *
      * @param string[] $post_types
      */
     public static function readable_posts_where(array $post_types, string $table): string
     {
+        [ $narrowed, $clauses ] = self::readable_post_clauses($post_types, $table);
+        if (! $narrowed || [] === $clauses) {
+            return '';
+        }
+        return ' AND (' . implode(' OR ', $clauses) . ')';
+    }
+
+    /**
+     * The per-type conditions behind readable_posts_where(), and whether any
+     * of them narrows the rows.
+     *
+     * @param string[] $post_types
+     * @return array{0: bool, 1: list<string>}
+     */
+    private static function readable_post_clauses(array $post_types, string $table): array
+    {
+        /** @var \wpdb $wpdb */
         global $wpdb;
 
         $user_id  = get_current_user_id();
@@ -659,7 +701,21 @@ class Content_Guard
         foreach ($post_types as $type) {
             $object = get_post_type_object((string) $type);
             $typed  = $wpdb->prepare('%i.post_type = %s', $table, (string) $type);
-            if (! $object instanceof \WP_Post_Type || 'attachment' === $type) {
+            // A type that is not registered (its plugin switched off) is
+            // readable only with manage_options, as can_read_post_type()
+            // says (wpmcp-pro#568).
+            if (! $object instanceof \WP_Post_Type && 'attachment' !== $type && ! current_user_can('manage_options')) {
+                $narrowed  = true;
+                $clauses[] = '1=0';
+                continue;
+            }
+            if ('attachment' === $type) {
+                $parent = self::readable_parent_clause($table);
+                $narrowed = $narrowed || '' !== $parent;
+                $clauses[] = '' === $parent ? $typed : '(' . $typed . ' AND ' . $parent . ')';
+                continue;
+            }
+            if (! $object instanceof \WP_Post_Type) {
                 $clauses[] = $typed;
                 continue;
             }
@@ -686,10 +742,31 @@ class Content_Guard
             $clauses[] = '(' . $typed . ' AND (' . ([] === $allowed ? '1=0' : implode(' OR ', $allowed)) . '))';
         }
 
-        if (! $narrowed || [] === $clauses) {
+        return [ $narrowed, array_map('strval', $clauses) ];
+    }
+
+    /**
+     * The condition that keeps an attachment row of $table to those whose
+     * parent the caller may read: no parent, a parent row that is gone, or
+     * a parent that passes the read rule of its own type. Empty when the
+     * caller may read every parent.
+     */
+    private static function readable_parent_clause(string $table): string
+    {
+        /** @var \wpdb $wpdb */
+        global $wpdb;
+
+        $alias = 'wpmcp_parent';
+        $types = array_values(array_diff(array_map('strval', get_post_types()), [ 'attachment' ]));
+        [ $narrowed, $clauses ] = self::readable_post_clauses($types, $alias);
+        if (! $narrowed) {
             return '';
         }
-        return ' AND (' . implode(' OR ', $clauses) . ')';
+        $join = (string) $wpdb->prepare('%i.ID = %i.post_parent', $alias, $table);
+        $from = (string) $wpdb->prepare('SELECT 1 FROM %i AS %i WHERE ', $wpdb->posts, $alias) . $join;
+        return '(' . (string) $wpdb->prepare('%i.post_parent = 0', $table)
+            . ' OR NOT EXISTS (' . $from . ')'
+            . ' OR EXISTS (' . $from . ' AND (' . ([] === $clauses ? '1=0' : implode(' OR ', $clauses)) . ')))';
     }
 
     /**

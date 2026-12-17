@@ -29,9 +29,11 @@ if (! defined('ABSPATH')) {
  * Stateless: every answer depends on the arguments, the current user and
  * the save filters registered at the time of the call, so one instance can
  * be shared or injected.
+ * @api pro
  */
 final class Kses_Safety
 {
+    /** @api pro */
     public const CODE = 'unfiltered_html_required';
 
     /**
@@ -41,6 +43,7 @@ final class Kses_Safety
      * $post_id is 0 for a post that does not exist yet.
      *
      * @param string $subject What the content belongs to, in the message: "page", "popup", "Visual Composer page".
+     * @api pro
      */
     public function content_refusal(int $post_id, string $planned, string $subject): ?\WP_Error
     {
@@ -72,6 +75,7 @@ final class Kses_Safety
      * every user, since the tool removes it whatever the user may post.
      *
      * @return array{sanitized?: true, removed?: list<string>}
+     * @api pro
      */
     public function sanitization(int $post_id, string $planned, string $field = 'post_content', ?string $written = null): array
     {
@@ -93,6 +97,7 @@ final class Kses_Safety
      *
      * @param array{sanitized?: true, removed?: list<string>} ...$reports
      * @return array{sanitized?: true, removed?: list<string>}
+     * @api pro
      */
     public static function merge_sanitization(array ...$reports): array
     {
@@ -114,6 +119,7 @@ final class Kses_Safety
      * markup (JSON settings, say), or null when the save stores it byte for
      * byte. Unlike content_refusal() nothing kses re-encodes is let through:
      * an entity it adds is a changed value in the data.
+     * @api pro
      */
     public function exact_refusal(int $post_id, string $planned, string $subject): ?\WP_Error
     {
@@ -133,6 +139,7 @@ final class Kses_Safety
      * anything is stored. The Registrar returns the carried WP_Error.
      *
      * @throws Post_Write_Refused When the save would not store $planned as is.
+     * @api pro
      */
     public function assert_content(int $post_id, string $planned, string $subject): void
     {
@@ -157,6 +164,7 @@ final class Kses_Safety
      *
      * @param mixed $before The stored value, decoded (open data: JSON trees and arrays of any shape).
      * @param mixed $after  The value about to be stored, decoded.
+     * @api pro
      */
     public function values_refusal(mixed $before, mixed $after, string $subject, ?Code_Fields $code = null): ?\WP_Error
     {
@@ -173,10 +181,21 @@ final class Kses_Safety
         }
         $markup = null === $code ? [[], []] : [$code->markup($before), $code->markup($after)];
         $known  = array_fill_keys([...Decoded_Tree::strings($before), ...$markup[0]], true);
-        foreach ([...Decoded_Tree::strings($after), ...$markup[1]] as $value) {
-            if (! isset($known[ $value ]) && ! Markup_Equivalence::same($value, wp_kses_post($value))) {
-                return $this->refusal($subject);
+        // Post meta skips kses, so this is a judgement, not a prediction of what
+        // core stores: judge the CSS display property as WordPress 7.1 and
+        // later do. Before 7.1 safe_style_css left it out, so a builder's own
+        // hidden wrapper (Thrive's style="display: none !important" config
+        // element) read as markup kses changes and the write was refused.
+        $allow_display = static fn ($properties): array => in_array('display', (array) $properties, true) ? (array) $properties : [...(array) $properties, 'display'];
+        add_filter('safe_style_css', $allow_display, PHP_INT_MAX);
+        try {
+            foreach ([...Decoded_Tree::strings($after), ...$markup[1]] as $value) {
+                if (! isset($known[ $value ]) && ! Markup_Equivalence::same($value, wp_kses_post($value))) {
+                    return $this->refusal($subject);
+                }
             }
+        } finally {
+            remove_filter('safe_style_css', $allow_display, PHP_INT_MAX);
         }
 
         return null;
@@ -188,6 +207,7 @@ final class Kses_Safety
      * @param mixed $before The stored value, decoded.
      * @param mixed $after  The value about to be stored, decoded.
      * @throws Post_Write_Refused When a new string would not survive wp_kses_post, or new code would be stored.
+     * @api pro
      */
     public function assert_values(mixed $before, mixed $after, string $subject, ?Code_Fields $code = null): void
     {
@@ -202,6 +222,7 @@ final class Kses_Safety
      * A post type's name for the message: its singular label, lower-cased
      * unless it holds a capital past the first letter (an acronym such as
      * "FAQ"), and "post" when it has none.
+     * @api pro
      */
     public function subject(string $post_type): string
     {
@@ -216,7 +237,11 @@ final class Kses_Safety
         return 1 === preg_match('/^.[^A-Z]*$/u', $label) ? strtolower($label) : $label;
     }
 
-    /** The refusal itself, the same for every writer. */
+    /**
+     * The refusal itself, the same for every writer.
+     *
+     * @api pro
+     */
     public function refusal(string $subject): \WP_Error
     {
         return new \WP_Error(
@@ -236,6 +261,7 @@ final class Kses_Safety
      *
      * @param mixed $before The stored value: raw, or as get_post_meta() returns it.
      * @param mixed $after  The value about to be written.
+     * @api pro
      */
     public function serialized_refusal(mixed $before, mixed $after, string $subject): ?\WP_Error
     {
@@ -256,7 +282,11 @@ final class Kses_Safety
         return null;
     }
 
-    /** The refusal for new code (see Code_Fields), with the same code and status. */
+    /**
+     * The refusal for new code (see Code_Fields), with the same code and status.
+     *
+     * @api pro
+     */
     public function code_refusal(string $subject): \WP_Error
     {
         return new \WP_Error(

@@ -97,8 +97,7 @@ final class Availability
 
     private static function license(Ability $a): ?Unavailable
     {
-        $tier = (string) ($a->requires['tier'] ?? $a->tier);
-        if (Registrar::tier_permitted($tier)) {
+        if (Registrar::ability_permitted($a)) {
             return null;
         }
         return new Unavailable(
@@ -110,8 +109,8 @@ final class Availability
     }
 
     /**
-     * requires['plugin'] (slug => name, every one needed), then the plugin
-     * the ability's domain depends on (Registrar::PLUGIN_DOMAINS).
+     * requires['plugin'] (slug => name, every one needed; loaded as
+     * Registrar::requirement_loaded() decides).
      */
     private static function plugin(Ability $a): ?Unavailable
     {
@@ -119,10 +118,10 @@ final class Availability
         foreach ((array) ($a->requires['plugin'] ?? []) as $slug => $name) {
             $slug  = (string) $slug;
             $name  = (string) $name;
-            $state = self::plugin_state($slug);
-            if ('active' === $state) {
+            if (Registrar::requirement_loaded($a, $slug)) {
                 continue;
             }
+            $state  = self::plugin_state($slug);
             $reason = 'inactive' === $state ? 'plugin_inactive' : 'plugin_missing';
             return new Unavailable(
                 $reason,
@@ -134,15 +133,6 @@ final class Availability
             );
         }
 
-        $missing = Registrar::domain_plugin_missing($a);
-        if (null !== $missing) {
-            return new Unavailable(
-                'plugin_missing',
-                $missing->get_error_message(),
-                '',
-                [ 'admin_url' => $plugins_url ]
-            );
-        }
         return null;
     }
 
@@ -211,8 +201,8 @@ final class Availability
     /** The default-off opt-in gate, requires['opt_in'], then requires['constant']. */
     private static function opt_in(Ability $a): ?Unavailable
     {
-        $filter = Opt_In_Gates::filter_for($a->name);
-        $closed = null !== $filter && ! Opt_In_Gates::is_open($a->name);
+        $filter = Opt_In_Gates::gate_of($a);
+        $closed = ! Opt_In_Gates::gate_open($filter);
         if (null === $filter && is_string($a->requires['opt_in'] ?? null) && '' !== $a->requires['opt_in']) {
             $filter = $a->requires['opt_in'];
             // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- the ability's own declared wpmcp_* opt-in filter.

@@ -53,7 +53,7 @@ final class Tool_Availability
 
         foreach ($candidates as $name => [ $ability, $held ]) {
             if (null !== $registrar->get($name)) {
-                $plugin = Registrar::missing_domain_plugin($ability->domain);
+                $plugin = Registrar::missing_plugin($ability);
                 if (null !== $plugin) {
                     $plugins[ $plugin ]['tools'][] = $name;
                     $plugins[ $plugin ]['several'] = false;
@@ -104,6 +104,41 @@ final class Tool_Availability
         ];
     }
 
+    /**
+     * The tools this site cannot run that report() names one by one, with
+     * their availability block: tools held for an inactive plugin and tools
+     * switched off by governance (wordpress-mcp#1680, so a list-tools search
+     * hit says why). Tools of a tier this install lacks stay a count in
+     * report() and are not listed here.
+     *
+     * @return array<string, array{0: Ability, 1: array<string, mixed>}>
+     */
+    public static function named_unregistered(?Registrar $registrar = null): array
+    {
+        $registrar  = $registrar ?? Plugin::instance()->registrar();
+        $candidates = [];
+        foreach ($registrar->declared() as $ability) {
+            $candidates[ $ability->name ] = [ $ability, null ];
+        }
+        foreach ($registrar->held() as $name => $held) {
+            $candidates[ $name ] = $candidates[ $name ] ?? [ $held['ability'], $held ];
+        }
+
+        $out = [];
+        foreach ($candidates as $name => [ $ability, $held ]) {
+            if (null !== $registrar->get($name) || ! Registrar::ability_permitted($ability)) {
+                continue;
+            }
+            if (null !== $held) {
+                $out[ $name ] = [ $ability, [ 'available' => false, 'reason' => 'plugin_missing', 'plugin' => $held['plugin'] ] ];
+            } elseif (null !== $registrar->governance_disabled($name)) {
+                $out[ $name ] = [ $ability, [ 'available' => false, 'reason' => 'governance_disabled' ] ];
+            }
+        }
+        ksort($out);
+        return $out;
+    }
+
     /** The report as one line, for the end of every list-tools reply. */
     public static function summary(array $report): string
     {
@@ -118,7 +153,7 @@ final class Tool_Availability
     /**
      * Whether anything is unavailable, cheaply, for the handshake: a name
      * declared or held but not registered, or a registered tool whose
-     * domain plugin is not loaded.
+     * plugin is not loaded.
      */
     public static function any(?Registrar $registrar = null): bool
     {
@@ -132,7 +167,7 @@ final class Tool_Availability
             return true;
         }
         foreach ($registrar->all() as $ability) {
-            if (null !== Registrar::missing_domain_plugin($ability->domain)) {
+            if (null !== Registrar::missing_plugin($ability)) {
                 return true;
             }
         }
@@ -141,14 +176,14 @@ final class Tool_Availability
 
     /**
      * The availability block for one registered tool: available, or the
-     * plugin its domain needs; plus hidden_compact when compact mode keeps
+     * plugin it needs; plus hidden_compact when compact mode keeps
      * it out of tools/list (still callable through call-tool).
      *
      * @return array<string, mixed>
      */
     public static function for_registered(Ability $ability): array
     {
-        $plugin = Registrar::missing_domain_plugin($ability->domain);
+        $plugin = Registrar::missing_plugin($ability);
         $block  = null === $plugin
             ? [ 'available' => true ]
             : [ 'available' => false, 'reason' => 'plugin_missing', 'plugin' => $plugin ];

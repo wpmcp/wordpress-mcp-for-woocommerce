@@ -2,6 +2,9 @@
 
 namespace WPMCP\Tools\Meta;
 
+use WPMCP\Safety\Kses_Safety;
+use WPMCP\Tools\Builders\Builder_Meta_Keys;
+use WPMCP\Safety\Post_Write_Refused;
 use WPMCP\Safety\Safe_Mutation;
 
 if (! defined('ABSPATH')) {
@@ -52,6 +55,14 @@ class Update_Option
             throw new \WPMCP\MCP\Opt_In_Required('Option writes are disabled.', 'wpmcp_enable_option_write');
         }
 
+        // A builder option holds code or a layout every page prints
+        // (wpmcp-pro#446): only a user with unfiltered_html writes it.
+        $builder = (new Builder_Meta_Keys())->option_refusal($name);
+        if (null !== $builder) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Post_Write_Refused escapes the message it is given.
+            throw new Post_Write_Refused($builder);
+        }
+
         // get-option masks credentials (a payment gateway's, the secret
         // registry's, secret-looking keys: issues #507, #865), so a value
         // written back from that read keeps each masked one as stored
@@ -76,6 +87,18 @@ class Update_Option
                 is_array($current) ? 'an array' : 'an object',
                 esc_html(gettype($value))
             ));
+        }
+
+        // A caller without unfiltered_html may store only values kses keeps
+        // and no new PHP serialized data, as for post meta (wpmcp-pro#445):
+        // an option's value is printed or unserialized wherever it is read.
+        $stored  = $missing === $current ? null : $current;
+        $kses    = new Kses_Safety();
+        $refusal = $kses->values_refusal($stored, $value, 'option value')
+            ?? $kses->serialized_refusal([$stored, maybe_serialize($stored)], $value, 'option value');
+        if (null !== $refusal) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Post_Write_Refused escapes the message it is given.
+            throw new Post_Write_Refused($refusal);
         }
 
         $out = Safe_Mutation::run(

@@ -50,7 +50,7 @@ final class Opt_In_Settings
      * Groups that are a behaviour, not operations an agent runs, so no
      * opt_in_filter declares them. Each is named by its owner file.
      */
-    public const BEHAVIOUR_GROUPS = [ 'wpmcp_enable_user_credential_restore' ];
+    public const BEHAVIOUR_GROUPS = [ 'wpmcp_enable_user_credential_restore', 'wpmcp_enable_sitekit_shared_reads', 'wpmcp_enable_install_activation', 'wpmcp_enable_run_cron_event', 'wpmcp_require_stage_first' ]; // central-list-ok: wpmcp-pro#840, stage-first editing is a behaviour switch, not an operation
 
     /**
      * Groups a network decides as a whole: on multisite only the network
@@ -100,6 +100,8 @@ final class Opt_In_Settings
             'wpmcp_enable_consent_write'           => [ 'owner' => $i . 'Consent_Pack.php', 'destructive' => true ],
             'wpmcp_enable_action_scheduler_write'  => [ 'owner' => $i . 'Action_Scheduler_Pack.php', 'destructive' => true ],
             'wpmcp_enable_crm_send'                => [ 'owner' => $i . 'CRM_Adapter.php', 'destructive' => true ],
+            'wpmcp_enable_crm_write'               => [ 'owner' => $i . 'CRM_Adapter.php', 'destructive' => false ], // central-list-ok: CRM_Adapter is a legacy plugin-data pack, not a module, like wpmcp_enable_crm_send.
+            'wpmcp_enable_amelia_write'            => [ 'owner' => $i . 'Amelia_Pack.php', 'destructive' => true ], // central-list-ok: Amelia_Pack is a legacy plugin-data pack, not a module.
             'wpmcp_enable_funnelkit_automations_write' => [ 'owner' => $i . 'CRM_FunnelKit.php', 'destructive' => false ],
             'wpmcp_enable_helpdesk_write'          => [ 'owner' => $i . 'Helpdesk_Adapter.php', 'destructive' => true ],
             'wpmcp_enable_booking_write'           => [ 'owner' => $i . 'Booking_Adapter.php', 'destructive' => true ],
@@ -160,6 +162,9 @@ final class Opt_In_Settings
             'wpmcp_enable_hardening_write'         => [ 'owner' => $i . 'Hardening_Pack.php', 'destructive' => false ],
             'wpmcp_enable_checkout_field_editor_write' => [ 'owner' => $i . 'Checkout_Field_Editor_Pack.php', 'destructive' => false ],
             'wpmcp_enable_pmpro_write'             => [ 'owner' => $i . 'Paid_Memberships_Pro_Pack.php', 'destructive' => true ],
+            'wpmcp_enable_install_activation'      => [ 'owner' => 'src/Tools/Packages/Install_Plugin.php', 'destructive' => true ], // central-list-ok: a core package-tool behaviour (activate on install), not an integration's opt-in
+            'wpmcp_enable_run_cron_event'          => [ 'owner' => 'src/Tools/Cron/Run_Event.php', 'destructive' => true ], // central-list-ok: a core cron-tool behaviour (run or queue any hook), not an integration's opt-in
+            'wpmcp_enable_sitekit_shared_reads'    => [ 'owner' => 'src/Tools/Analytics/Analytics_Adapter.php', 'destructive' => false ], // central-list-ok: a read behaviour of the analytics adapter, not an integration's opt-in
             'wpmcp_enable_user_credential_restore' => [ 'owner' => 'src/Safety/Rollback_Service.php', 'destructive' => false ], // central-list-ok: a safety-core undo behaviour, not an integration's opt-in
         ], self::module_groups(), 'Opt-in group');
     }
@@ -249,6 +254,8 @@ final class Opt_In_Settings
             'wpmcp_enable_consent_write'           => __('Cookie consent banners: banner text writes and a Complianz scan restart', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_action_scheduler_write'  => __('Action Scheduler: run and cancel actions', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_crm_send'                => __('CRM: send email', 'safe-mcp-for-woocommerce'),
+            'wpmcp_enable_crm_write'               => __('CRM: contact, list, tag and campaign draft writes, test sends, automations', 'safe-mcp-for-woocommerce'), // central-list-ok: CRM_Adapter is a legacy plugin-data pack, not a module, like wpmcp_enable_crm_send.
+            'wpmcp_enable_amelia_write'            => __('Amelia: bookings, customers, services and settings', 'safe-mcp-for-woocommerce'), // central-list-ok: Amelia_Pack is a legacy plugin-data pack, not a module.
             'wpmcp_enable_funnelkit_automations_write' => __('FunnelKit Automations: contact tags and lists, automation status', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_helpdesk_write'          => __('Helpdesk: ticket writes', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_booking_write'           => __('Bookly, Simply Schedule Appointments, BookingPress and LatePoint: cancel bookings', 'safe-mcp-for-woocommerce'),
@@ -310,6 +317,9 @@ final class Opt_In_Settings
             'wpmcp_enable_hardening_write'         => __('Security hardening settings: writes', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_checkout_field_editor_write' => __('Checkout Field Editor: checkout field writes', 'safe-mcp-for-woocommerce'),
             'wpmcp_enable_pmpro_write'             => __('Paid Memberships Pro: level, member and discount code writes', 'safe-mcp-for-woocommerce'),
+            'wpmcp_enable_install_activation'      => __('Plugins and themes: activate on install, and activate ones the AI installed (runs their code at once; undo cannot take back what it did)', 'safe-mcp-for-woocommerce'), // central-list-ok: a core package-tool behaviour
+            'wpmcp_enable_run_cron_event'          => __('Cron: run any scheduled hook now, and schedule hooks the site does not already have (a hook that ran cannot be undone)', 'safe-mcp-for-woocommerce'), // central-list-ok: a core cron-tool behaviour
+            'wpmcp_enable_sitekit_shared_reads'    => __('Google Site Kit: reports through dashboard sharing, for users who have not connected Site Kit to Google themselves', 'safe-mcp-for-woocommerce'), // central-list-ok: a read behaviour of the analytics adapter
             'wpmcp_enable_user_credential_restore' => __('Undo of a user change: also restore their login sessions and application passwords, bringing back ones revoked after the change', 'safe-mcp-for-woocommerce'), // central-list-ok: a safety-core undo behaviour, not an integration's opt-in
         ], self::module_labels(), 'Opt-in label');
     }

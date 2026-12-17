@@ -277,6 +277,7 @@ use WPMCP\MCP\Server as Mcp_Server;
 use WPMCP\MCP\Stdio_Transport;
 use WPMCP\MCP\Transport_Guard;
 
+/** @api pro */
 final class Plugin
 {
     /**
@@ -289,12 +290,14 @@ final class Plugin
      * flavor renders "WPMCP" here. Menu and page titles compose it with
      * a translated tail through page_title() instead of baking it into a
      * msgid.
+     * @api pro
      */
     public const BRAND = 'WPMCP';
 
     /**
      * The product name in page titles and H1s (issues #1127, #1128):
      * "WPMCP: Abilities". The admin menu keeps BRAND.
+     * @api pro
      */
     public const PRODUCT_NAME = 'WPMCP';
 
@@ -304,6 +307,7 @@ final class Plugin
      * use its own punctuation (French " : ", a full-width colon in CJK), and
      * the brand never enters a msgid. $screen is already translated by the
      * caller.
+     * @api pro
      */
     public static function page_title(string $screen): string
     {
@@ -319,6 +323,7 @@ final class Plugin
     private ?Registrar $registrar = null;
     private ?\WPMCP\Edition\Edition $edition = null;
 
+    /** @api pro */
     public static function instance(): Plugin
     {
         return self::$instance ??= new self();
@@ -332,6 +337,7 @@ final class Plugin
      * so admin screens (e.g. the audit log's tool_name filter) and tests can
      * enumerate the abilities that are actually registered, without each
      * caller building its own throwaway Registrar.
+     * @api pro
      */
     public function registrar(): Registrar
     {
@@ -348,7 +354,11 @@ final class Plugin
         return $this->edition ??= \WPMCP\Edition\Edition::from_hooks();
     }
 
-    /** Run one edition slot outside the boot sequence (tests replay a slot this way). */
+    /**
+     * Run one edition slot outside the boot sequence (tests replay a slot this way).
+     *
+     * @api pro
+     */
     public function run_edition_slot(string $slot, ?Registrar $registrar = null): void
     {
         $this->edition()->run($slot, $this->edition_context($registrar));
@@ -453,6 +463,7 @@ final class Plugin
      * [class, method, hook] for another rollback action.
      *
      * @param array<int,array{0:string,1:string,2?:string}>|null $refreshers
+     * @api pro
      */
     public static function register_rollback_refreshers(?array $refreshers = null): void
     {
@@ -469,6 +480,7 @@ final class Plugin
         }
     }
 
+    /** @api pro */
     public static function set_flavor_for_tests(?string $flavor): void
     {
         if (! defined('WPMCP_TESTING') || ! WPMCP_TESTING) {
@@ -480,6 +492,7 @@ final class Plugin
     /**
      * The build flavor: 'full' unless the main plugin file of a vertical
      * build (e.g. wpmcp-for-woocommerce.php) defines WPMCP_FLAVOR.
+     * @api pro
      */
     public static function flavor(): string
     {
@@ -501,6 +514,7 @@ final class Plugin
      * WooCommerce build rewrites every string in src/ to
      * 'wpmcp-for-woocommerce' at build time, so a literal 'wpmcp' here
      * would load its .mo into a domain none of its strings use.
+     * @api pro
      */
     public static function text_domain(): string
     {
@@ -516,6 +530,7 @@ final class Plugin
      * these classes' files from the zip, so the hooks must not reference
      * them there. Public so tests can exercise the gating directly (boot()
      * itself runs during the suite bootstrap, outside coverage collection).
+     * @api pro
      */
     public function register_builder_runtime_hooks(): void
     {
@@ -563,6 +578,7 @@ final class Plugin
             add_action('deleted_post', [Memory_Store::class, 'flush_rules_cache_on_delete'], 10, 2);
         }
     }
+    /** @api pro */
     public function boot(): void
     {
         if (function_exists('register_activation_hook') && defined('WPMCP_FILE')) {
@@ -590,6 +606,13 @@ final class Plugin
             // Management_Access::CAPABILITY. Handlers are registered through
             // Management_Access::add_handler(), which refuses before they run.
             Management_Access::register();
+            // A deleted plugin or theme drops its WPMCP-installed record
+            // (wpmcp-pro#370). Behind class_exists: flavors without the
+            // package tools strip the class (flavor class guard).
+            if (class_exists(\WPMCP\Tools\Packages\Package_Origin::class)) { // central-list-ok: wpmcp-pro#370
+                add_action('deleted_plugin', [\WPMCP\Tools\Packages\Package_Origin::class, 'forget_plugin'], 10, 2); // central-list-ok: wpmcp-pro#370
+                add_action('deleted_theme', [\WPMCP\Tools\Packages\Package_Origin::class, 'forget_theme'], 10, 2); // central-list-ok: wpmcp-pro#370
+            } // central-list-ok: see above.
             add_action('admin_menu', [$this, 'register_admin_menu']);
             add_action('admin_enqueue_scripts', [\WPMCP\Admin\Screen_Assets::class, 'enqueue']);
             Management_Access::add_handler('wp_ajax_wpmcp_restore', [new Restore_Controller(), 'handle']);
@@ -747,6 +770,11 @@ final class Plugin
             // decides, and this is the notice that asks.
             Snapshot_Retention_Notice::register();
             \WPMCP\Admin\Rollback_Approval_Notice::register(); // central-list-ok: forced rollbacks waiting for a person (wpmcp-pro#225)
+            // Money and closing actions waiting for a person (wpmcp-pro#369).
+            // Array callables: the class loads only when a notice renders or
+            // the form posts.
+            add_action('admin_notices', [\WPMCP\Admin\Person_Approval_Notice::class, 'render']); // central-list-ok: wpmcp-pro#369
+            add_action('admin_post_wpmcp_person_approval', [\WPMCP\Admin\Person_Approval_Notice::class, 'handle']); // central-list-ok: wpmcp-pro#369
             // Backup folder served over the web (issue #846): a Dashboard
             // warning from the stored self-check, no request on page load.
             Backup_Dir_Notice::register();
@@ -760,6 +788,7 @@ final class Plugin
             // (which owns this filter) is installed, and while the mode
             // resolves to 'full' (the default).
             add_filter('mcp_adapter_tools_list', [new Tool_Exposure(), 'filter_tools_list'], 10, 2);
+            add_filter('mcp_adapter_tool_name', [Tool_Exposure::class, 'filter_tool_name'], 10, 2); // central-list-ok: wpmcp-pro#240, search and fetch keep their bare names on the HTTP route
             // Transport hardening (issue #133): no-store cache headers on
             // every MCP + OAuth response, display_errors forced off so a
             // stray notice cannot corrupt JSON-RPC framing, and a 421
@@ -819,6 +848,7 @@ final class Plugin
      * registered category before wp_register_ability() will accept it.
      * Categories must be registered on their own wp_abilities_api_categories_init
      * hook, separate from wp_abilities_api_init.
+     * @api pro
      */
     public function register_ability_category(): void
     {
@@ -853,9 +883,11 @@ final class Plugin
      * menu after every other plugin's. Core puts Settings at 80 and its last
      * separator at 99; a decimal just below Settings keeps the menu next to
      * the core admin menus and clear of the integer slots plugins pick.
+     * @api pro
      */
     public const MENU_POSITION = 80.5;
 
+    /** @api pro */
     public function register_admin_menu(): void
     {
         // Pending agent memory proposals (issue #131) are surfaced as the
@@ -1016,6 +1048,7 @@ final class Plugin
      * its internal maps, so the replay never touches the Abilities API.
      *
      * @return \WPMCP\MCP\Ability[]
+     * @api pro
      */
     public function declared_abilities(): array
     {
@@ -1031,12 +1064,14 @@ final class Plugin
      * optional Registrar parameter here would receive whatever the action
      * passes. Tests use register_abilities_into() with a throwaway
      * Registrar instead.
+     * @api pro
      */
     public function register_abilities(): void
     {
         $this->register_abilities_into($this->registrar());
     }
 
+    /** @api pro */
     public function register_abilities_into(Registrar $registrar): void
     {
         $get_page           = new Get_Page();
@@ -1115,7 +1150,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/rollback-session',
             'free',
-            'Undo a session if nothing changed since',
+            'Undo a session (current = this chat) if unchanged since',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -1303,7 +1338,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/duplicate-post',
             'free',
-            'Copy a post, page or CPT entry (content, meta but _edit_lock and _wp_old_slug, terms, builder data; children optional) as a draft unless status is set. stage:true: one linked draft to edit; publish_stage:<stage id> writes it over the original (same ID, URL, comments; refused if the original changed, unless force; undo: rollback-operation); discard_stage deletes it',
+            'Copy a post or CPT entry (content, meta, terms, builder data; children optional) as a draft or with status. stage:true: a linked draft to edit; diff_stage: what publishing it changes; publish_stage:<stage id> writes it over the original (same ID, URL; refused if the original changed, unless force; undo: rollback-operation); discard_stage deletes it',
             [
                 'type'       => 'object',
                 // post_id is not required: publish_stage and discard_stage
@@ -1315,6 +1350,7 @@ final class Plugin
                     'include_children' => [ 'type' => 'boolean' ],
                     'stage'            => [ 'type' => 'boolean' ],
                     'publish_stage'    => [ 'type' => 'integer' ],
+                    'diff_stage'       => [ 'type' => 'integer' ],
                     'discard_stage'    => [ 'type' => 'integer' ],
                     'force'            => [ 'type' => 'boolean' ],
                     'session_id'       => [ 'type' => 'string' ],
@@ -1599,7 +1635,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/resize-media',
             'free',
-            'Regenerate the given registered image sizes of an attachment from its original and report each file (name, dimensions, URL). Omit sizes to fill the missing ones; media_ids: up to 20 attachments. Snapshot-first with a file backup (undoable)',
+            'Regenerate given registered image sizes of an attachment from its original; reports each file (name, dimensions, URL). Omit sizes to fill the missing ones; media_ids: up to 20 attachments. Snapshot-first with a file backup (undoable)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -1781,7 +1817,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/create-user',
             'free',
-            'Create a new non-admin user. Auto-generates a strong password (never returned) and emails the new user so they can set their own. Rejects admin and unknown roles; defaults to subscriber. Undoable while it has no content and is unchanged',
+            'Create a new non-admin user. Generates a strong password (never returned) and emails the user to set their own. Rejects admin and unknown roles; defaults to subscriber. Undoable while it has no content and is unchanged',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -1998,7 +2034,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/activate-plugin',
             'free',
-            'Activate an installed plugin. Undoable. Code-running plugins need their opt-in',
+            'Activate an installed plugin. Undoable. Code-running or WPMCP-installed plugins need an opt-in',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2068,7 +2104,8 @@ final class Plugin
             'update',
             false,
             true,
-            false
+            false,
+            requires: [ 'opt_in' => 'wpmcp_enable_update_plugin' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
         $registrar->register(new Ability(
             'wpmcp/delete-plugin',
@@ -2085,7 +2122,8 @@ final class Plugin
             [$delete_plugin, 'handle'],
             'delete_plugins',
             'packages',
-            'delete'
+            'delete',
+            requires: [ 'opt_in' => 'wpmcp_enable_delete_plugin' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
 
         $registrar->register(new Ability(
@@ -2104,7 +2142,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/switch-theme',
             'free',
-            'Activate an installed theme. Snapshots the prior template/stylesheet options (undoable)',
+            'Activate an installed theme (undoable). WPMCP-installed themes need an opt-in',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2154,7 +2192,8 @@ final class Plugin
             'update',
             false,
             true,
-            false
+            false,
+            requires: [ 'opt_in' => 'wpmcp_enable_update_theme' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
         $registrar->register(new Ability(
             'wpmcp/delete-theme',
@@ -2171,7 +2210,8 @@ final class Plugin
             [$delete_theme, 'handle'],
             'delete_themes',
             'packages',
-            'delete'
+            'delete',
+            requires: [ 'opt_in' => 'wpmcp_enable_delete_theme' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
         $registrar->register(new Ability(
             'wpmcp/manage-updates',
@@ -2304,7 +2344,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/analyze-performance',
             'free',
-            'Scan server config, WordPress internals (database size, autoloaded options, cron backlog, object cache, OPcache, plugin count) and a page (frontpage, url or post_id) for performance bottlenecks. Returns a scored report with ranked fixes',
+            'Scan server config, WordPress internals (database size, autoloaded options, cron backlog, object cache, OPcache, plugin count) and a page (frontpage, url or post_id) for bottlenecks; returns a scored report with ranked fixes',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2385,7 +2425,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-cache-status',
             'free',
-            'Report active caching layers: the object cache backend (external or internal), OPcache and any page-cache plugin (WP Rocket, W3 Total Cache, WP Super Cache, LiteSpeed Cache, WP Fastest Cache) detected by its functions or constants',
+            'Report active caching layers: the object cache backend (external or internal), OPcache and any page-cache plugin (WP Rocket, W3 Total Cache, WP Super Cache, LiteSpeed Cache, WP Fastest Cache)',
             [
                 'type'       => 'object',
                 'properties' => [],
@@ -2667,6 +2707,9 @@ final class Plugin
             'content',
             'update'
         ));
+
+        // ChatGPT's search and fetch (wpmcp-pro#240), advertised without the wpmcp- prefix.
+        \WPMCP\Tools\Search\Chatgpt_Abilities::register($registrar);
     }
 
     /**
@@ -2940,7 +2983,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-cron-events',
             'free',
-            'List the scheduled WP-Cron events (hook, next-run timestamp, recurrence/schedule, interval in seconds, callback args) from the cron array, plus the available schedules from wp_get_schedules(). Optional hook filter',
+            'List scheduled WP-Cron events (hook, next-run timestamp, recurrence/schedule, interval in seconds, callback args) plus the available schedules (wp_get_schedules()). Optional hook filter',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2994,7 +3037,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/run-event',
             'free',
-            'Fire a scheduled cron hook now via do_action(), for debugging. Off until the wpmcp_enable_run_cron_event filter opts in; fires only hooks present in the cron array, always with their stored args. Not snapshotted: firing a hook is irreversible',
+            'Fire a scheduled cron hook now via do_action(), for debugging. Off until the wpmcp_enable_run_cron_event filter opts in; fires only hooks in the cron array, with their stored args. Not snapshotted: firing a hook is irreversible',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3046,7 +3089,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/enable-maintenance',
             'free',
-            'Turn maintenance mode on (wpmcp_maintenance option: enabled, message, retry_after seconds). Logged-out visitors and users without manage_options get a 503 with the message until disabled. Snapshotted; rollback-operation restores the prior state',
+            'Turn maintenance mode on (wpmcp_maintenance option: enabled, message, retry_after seconds). Anyone without manage_options gets a 503 with the message until disabled. Snapshotted; rollback-operation restores the prior state',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3119,7 +3162,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-page-snapshot',
             'free',
-            'One-call page digest from stored post_content: structure counts, outline, media and link inventory, builder detection, SEO-lite signals (content_coverage flags builder page gaps). Heavy sections (global_tokens, responsive_overrides) opt-in via sections. Size-capped',
+            'One-call page digest from stored post_content or Elementor data: structure counts, outline, media and link inventory, builder detection, SEO-lite signals (content_coverage flags builder page gaps). Heavy sections (global_tokens, responsive_overrides) opt-in via sections. Size-capped',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3151,7 +3194,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-rendered-html',
             'free',
-            'Visitor-view HTML of a site page (post_id or url/path), chunked',
+            'Visitor-view HTML of a page (post_id or url/path), chunked; render_map: Elementor faults, screenshot recipe',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3162,6 +3205,7 @@ final class Plugin
                     'chunk_size'    => [ 'type' => 'integer' ],
                     'strip_scripts' => [ 'type' => 'boolean' ],
                     'text_only'     => [ 'type' => 'boolean' ],
+                    'render_map'    => [ 'type' => 'boolean' ],
                 ],
             ],
             [$get_rendered_html, 'handle'],
@@ -3202,7 +3246,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-rest-routes',
             'free',
-            'List routes on this site\'s REST server (core and plugin namespaces): path, methods and a short args summary. Optional namespace and search filter by substring; limit caps rows (default 50, max 200). Read-only: never executes a route',
+            'List this site\'s REST routes (core and plugin namespaces): path, methods and a short args summary. Optional namespace and search filter by substring; limit caps rows (default 50, max 200). Never executes a route',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3219,7 +3263,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/call-rest',
             'free',
-            'Run an internal REST request on any local route; returns status and body. The route\'s permission_callback runs as the current user, so access cannot widen. GET/HEAD always run; writes need the wpmcp_enable_rest_writes filter (default off) and confirm:true, and are not snapshotted (recoverable:false)',
+            'Local REST as current user. Returns status and body. Tool and domain switches on the Abilities screen do not apply here: any REST route the user can call is reachable. GET/HEAD allowed. Writes need wpmcp_enable_rest_writes (off by default) and confirm:true. No snapshot (recoverable:false).',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3292,7 +3336,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/parse-blocks',
             'free',
-            'Parse block markup into its block tree via parse_blocks(). Takes "blocks" (raw markup) or "id" (parses that post\'s post_content). Each node reports blockName, attrs, recursively parsed innerBlocks, and an innerHTML summary',
+            'Parse block markup into its block tree via parse_blocks(). Takes "blocks" (raw markup) or "id" (parses that post\'s post_content). Each node: blockName, attrs, parsed innerBlocks and an innerHTML summary',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3324,7 +3368,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/convert-html-to-blocks',
             'free',
-            'Convert raw HTML to Gutenberg block markup: h1-h6, p, img, ul/ol, blockquote, pre/code, hr and table map to core blocks; anything else is wrapped in core/html so nothing is lost. Pure transform, never touches a post; write it with update-blocks',
+            'Convert raw HTML to Gutenberg block markup: h1-h6, p, img, ul/ol, blockquote, pre/code, hr and table map to core blocks; anything else goes in core/html, so nothing is lost. Pure transform, never touches a post; write it with update-blocks',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3495,7 +3539,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/move-block',
             'free',
-            'Move the block at from_path to position to_index among its own siblings (same parent only; compose remove-block + add-block to move across parents). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
+            'Move the block at from_path to position to_index among its own siblings (same parent only; across parents: remove-block + add-block). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3656,7 +3700,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-term',
             'free',
-            'Update a term\'s name, slug, description or parent, snapshot-first. Refuses a slug held by another term, and refuses reparenting onto itself or a descendant: core permits that and the resulting cycle makes the taxonomy unrenderable',
+            'Update a term\'s name, slug, description or parent, snapshot-first. Refuses a slug held by another term, or reparenting onto itself or a descendant (core allows it; the cycle makes the taxonomy unrenderable)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3741,7 +3785,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-shortcodes',
             'free',
-            'List registered shortcode tags ($shortcode_tags): tag name and a short description of its callback where resolvable. Optional search (substring of the tag name) narrows the result',
+            'List registered shortcode tags ($shortcode_tags): tag name and a short description of its callback where resolvable. search: substring of the tag name',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4062,7 +4106,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-backup-manifest',
             'free',
-            'Read a completed site-backup archive\'s manifest by job id or path: origin site_url/home_url, table prefix, multisite, WordPress/PHP/plugin versions, scope, per-table row counts, BLOB tables and file count. Read-only; paths outside the site-backup dir are refused',
+            'Read a completed site-backup archive\'s manifest by job id or path: origin site_url/home_url, table prefix, multisite, WordPress/PHP/plugin versions, scope, per-table row counts, BLOB tables and file count. Paths outside the site-backup dir are refused',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4078,7 +4122,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/delete-backup-archive',
             'free',
-            'Delete a site-backup archive by job id or path and report bytes freed. The job record stays, flagged deleted, so history never points at a missing file. Paths outside the site-backup directory are refused',
+            'Delete a site-backup archive by job id or path and report bytes freed. The job record stays, flagged deleted. Paths outside the site-backup dir are refused',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4139,7 +4183,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-change-set',
             'free',
-            'Inspect a change-set artifact before it is applied: origin, objects, dependencies, exclusions, truncation. include_objects=true adds full data; raw=true returns the artifact to pass to apply-change-set on the target. Read-only; site-backup dir only',
+            'Inspect a change-set artifact before it is applied: origin, objects, dependencies, exclusions, truncation. include_objects=true adds full data; raw=true returns the artifact to pass to apply-change-set on the target. Site-backup dir only',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4212,7 +4256,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-governance-settings',
             'free',
-            'Batch-update stored governance toggles by ability, domain and operation, e.g. {ability: {"wpmcp/delete-post": false}, domain: {"database": false}}. Undoable; refuses unknown names and disabling the governance or undo tools. site_wide audits ability calls outside MCP; enforce also refuses abilities toggled off by name. auto_enable_new_tools: updates switch their new safe tools on',
+            'Batch-update governance toggles by ability, domain and operation, e.g. {ability: {"wpmcp/delete-post": false}, domain: {"database": false}}. Undoable; refuses unknown names and disabling the governance or undo tools. site_wide audits ability calls outside MCP; enforce also refuses abilities toggled off by name. auto_enable_new_tools: updates switch their new safe tools on',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4287,7 +4331,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/delete-identity',
             'free',
-            'Delete a scoped identity by name. Returns an error if no identity with that name exists',
+            'Delete a scoped identity by name; an unknown name is an error',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4494,7 +4538,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-analytics-summary',
             'free',
-            'Read-only sessions/users/pageviews summary over a date range (Y-m-d; default the 28 days ending yesterday) from the stats plugin named in source (default: first active) or Google Site Kit. A failed read, usual for Site Kit in this version, is an error, never zeros',
+            'Sessions/users/pageviews summary over a date range (Y-m-d; default: 28 days to yesterday) from the stats plugin in source (default: first active) or Google Site Kit. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4512,7 +4556,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-top-pages',
             'free',
-            'Read-only top pages by pageviews over a date range (Y-m-d; default the 28 days ending yesterday) from the stats plugin named in source or Google Site Kit; limit default 10, max 100. A failed read, usual for Site Kit in this version, is an error, never an empty list',
+            'Top pages by pageviews over a date range (Y-m-d; default: 28 days to yesterday) from the stats plugin in source or Google Site Kit; limit default 10, max 100. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4531,7 +4575,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-search-console-summary',
             'free',
-            'Attempts a clicks/impressions/ctr/position summary over a date range (Y-m-d; default the 28 days ending yesterday) from Google Site Kit Search Console. Site Kit usually refuses this version\'s request, so expect an error; a failed read is never zeros',
+            'Clicks/impressions/ctr/position summary over a date range (Y-m-d; default: 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4548,7 +4592,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-search-console-queries',
             'free',
-            'Attempts top search queries by clicks over a date range (Y-m-d; default the 28 days ending yesterday) from Google Site Kit Search Console; limit default 10, max 100. Site Kit usually refuses this version\'s request, so expect an error; a failed read is never an empty list',
+            'Top search queries by clicks over a date range (Y-m-d; default: 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; limit default 10, max 100. One not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4607,7 +4651,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-debug-log',
             'free',
-            'Bounded tail (max 200 lines / 64KB) of the debug log, by default WP_CONTENT_DIR/debug.log or the WP_DEBUG_LOG path. A path argument is confined to WP_CONTENT_DIR. source:access searches the access log, newest first (opt-in, IPs masked): filter {ip,path,status,method,agent,since,until,around_file,window minutes}, lines max 200, cursor; summary:true: top IPs, paths, wp-content PHP POSTs',
+            'Bounded tail (max 200 lines / 64KB) of the debug log: WP_CONTENT_DIR/debug.log or the WP_DEBUG_LOG path by default; a path argument stays in WP_CONTENT_DIR. source:access searches the access log, newest first (opt-in, IPs masked): filter {ip,path,status,method,agent,since,until,around_file,window minutes}, lines max 200, cursor; summary:true: top IPs, paths, wp-content PHP POSTs',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4644,7 +4688,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/delete-transient',
             'free',
-            'Delete one named transient (cache data, not snapshotted) or run cleanup: expired_transients, revisions (beyond keep newest per post, default 5), auto_drafts (7+ days old), trash (older than days, default 0), spam_comments, orphaned_meta. Dry run by default (counts, bytes, sample ids); dry_run:false+confirm applies up to 200 items/10s, returning a cursor to resume. rollback-operation undoes all but transients; attachments and parents are skipped',
+            'Delete one named transient (cache data, not snapshotted) or run cleanup: expired_transients, revisions (beyond keep newest per post, default 5), auto_drafts (7+ days old), trash (older than days, default 0), spam_comments, orphaned_meta. Dry run by default (counts, bytes, sample ids); dry_run:false+confirm applies up to 200 items/10s, with a cursor to resume. rollback-operation undoes all but transients; attachments and parents are skipped',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4797,25 +4841,34 @@ final class Plugin
      */
     private function register_elementor_abilities(Registrar $registrar): void
     {
+        // Need the Elementor runtime: listed without it, refused as their
+        // handlers did (wordpress-mcp#1672).
+        $elementor_runtime = [ 'plugin' => [ 'elementor' => 'Elementor' ], 'class' => 'Elementor\\Plugin', 'refusal' => 'elementor_not_active' ]; // central-list-ok: Elementor check moved onto requires (wordpress-mcp#1672)
         $list_widgets      = new List_Widgets();
         $get_widget_schema = new Get_Widget_Schema();
 
         $registrar->register(new Ability(
             'wpmcp/list-widgets',
             'free',
-            'List Elementor registered widget types (name, title, categories, icon, tier, availability), annotated from the curated catalog (purpose, cataloged flag). Filter by tier (free/pro), category or case-insensitive search (name, title, catalog keywords)',
+            'List Elementor widgets (name, title, tier, source, atomic, purpose). Filter by tier (free/pro/unknown), source, plugin, category or search (name, title, keywords); counts_by_source. icons: search icon {value, library} instead (library, limit)',
             [
                 'type'       => 'object',
                 'properties' => [
                     'tier'     => [ 'type' => 'string' ],
+                    'source'   => [ 'type' => 'string' ], // central-list-ok: list-widgets filter input
+                    'plugin'   => [ 'type' => 'string' ], // central-list-ok: list-widgets filter input
                     'category' => [ 'type' => 'string' ],
                     'search'   => [ 'type' => 'string' ],
+                    'icons'    => [ 'type' => 'string' ], // central-list-ok: list-widgets icon search input (wpmcp-pro#29)
+                    'library'  => [ 'type' => 'string' ], // central-list-ok: list-widgets icon search input (wpmcp-pro#29)
+                    'limit'    => [ 'type' => 'integer' ], // central-list-ok: list-widgets icon search input (wpmcp-pro#29)
                 ],
             ],
             [$list_widgets, 'handle'],
             'edit_posts',
             'elementor',
-            'read'
+            'read',
+            requires: $elementor_runtime // central-list-ok: Elementor check moved onto requires (wordpress-mcp#1672)
         ));
 
         $registrar->register(new Ability(
@@ -4836,7 +4889,8 @@ final class Plugin
             [$get_widget_schema, 'handle'],
             'edit_posts',
             'elementor',
-            'read'
+            'read',
+            requires: $elementor_runtime // central-list-ok: Elementor check moved onto requires (wordpress-mcp#1672)
         ));
 
         $get_global_settings = new Get_Global_Settings();
@@ -4844,10 +4898,10 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-global-settings',
             'free',
-            'Read the Elementor kit\'s global colors, typography, spacing and layout. Returns the settings_hash the global color and typography writes require',
+            'Read the Elementor kit\'s colors, typography, spacing, layout, buttons, form fields, images, lightbox and the settings_hash kit writes need; analyze: site design audit by page batch (cursor); format guide: compact guide',
             [
                 'type'       => 'object',
-                'properties' => [],
+                'properties' => [ 'analyze' => [ 'type' => 'boolean' ], 'cursor' => [ 'type' => 'integer' ], 'format' => [ 'type' => 'string', 'enum' => [ 'guide' ] ] ],
             ],
             [$get_global_settings, 'handle'],
             'edit_posts',
@@ -4873,8 +4927,13 @@ final class Plugin
             [$regenerate_elementor_css, 'handle'],
             'edit_posts',
             'elementor',
-            'update'
+            'update',
+            requires: $elementor_runtime // central-list-ok: Elementor check moved onto requires (wordpress-mcp#1672)
         ));
+
+        // Elementor reads are free (wpmcp-pro#30);
+        // every Elementor write stays in the edition slot below.
+        \WPMCP\Tools\Elementor\Elementor_Read_Abilities::register($registrar);
 
         $this->edition()->run('abilities.elementor_pro', $this->edition_context($registrar));
     }
@@ -4913,6 +4972,14 @@ final class Plugin
      */
     private function register_woocommerce_abilities(Registrar $registrar): void
     {
+        // WooCommerce is declared on each tool's requires (wordpress-mcp#1675):
+        // listed without it, refused with plugin_missing at call time.
+        $requires = [ 'plugin' => [ 'woocommerce' => 'WooCommerce' ], 'class' => 'WooCommerce', 'refusal' => 'plugin_missing' ]; // central-list-ok: WooCommerce check moved onto requires (wordpress-mcp#1675)
+        $register = static function (Ability $ability) use ($registrar, $requires): void {
+            $ability->requires += $requires; // central-list-ok: WooCommerce check moved onto requires (wordpress-mcp#1675)
+            $registrar->register($ability); // central-list-ok: WooCommerce check moved onto requires (wordpress-mcp#1675)
+        };
+
         $list_products           = new List_Products();
         $get_product             = new Get_Product();
         $create_product          = new Create_Product();
@@ -4928,7 +4995,7 @@ final class Plugin
         $update_variation        = new Update_Variation();
         $list_low_stock          = new List_Low_Stock_Products();
 
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-products',
             'free',
             'List WooCommerce products as safe summary rows (id, name, sku, price, stock status), filterable by search, status, type, or category, with paging',
@@ -4948,7 +5015,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/get-product',
             'free',
             'Read full detail for one WooCommerce product (prices, stock, description, categories, tags)',
@@ -4964,7 +5031,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/create-product',
             'free',
             'Create a simple WooCommerce product via the CRUD layer. rollback-operation on the returned operation_id trashes it',
@@ -4989,7 +5056,7 @@ final class Plugin
             'woocommerce',
             'create'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/update-product',
             'free',
             'Update a WooCommerce product\'s fields (price, stock, description, etc.). stock_status is accepted only while stock is unmanaged and never on a variable product. Snapshotted as a post; rollback-operation restores the prior price and stock exactly',
@@ -5016,7 +5083,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/delete-product',
             'free',
             'Delete a WooCommerce product (trash by default, force for permanent). Off until the wpmcp_enable_delete_product filter opts in; needs confirm:true. Snapshotted: rollback resurrects a force-deleted product at its id with price, stock and terms',
@@ -5035,7 +5102,7 @@ final class Plugin
             'woocommerce',
             'delete'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-product-categories',
             'free',
             'List WooCommerce product categories (the product_cat taxonomy) as summary rows (id, name, slug, parent, count)',
@@ -5050,7 +5117,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-orders',
             'free',
             'List WooCommerce orders as safe summary rows (id, number, status, total, currency, date), filterable by status and customer, with paging. HPOS- and CPT-safe',
@@ -5068,7 +5135,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/get-order',
             'free',
             'Read full detail for one WooCommerce order (status, billing email, payment method, line items, customer note). HPOS- and CPT-safe',
@@ -5084,10 +5151,10 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/update-order-status',
             'free',
-            'Set a WooCommerce order status. Customer email only with notify:true, else follow_up: ask the user. Paid or closing statuses need confirm:true. Undo: status only',
+            'Set a WooCommerce order status. Customer email only with notify:true, else follow_up: ask the user. Paid or closing statuses ask the user (prompt or wp-admin approval_id). Undo: status only',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5096,6 +5163,7 @@ final class Plugin
                     'notify'     => [ 'type' => 'boolean' ], // central-list-ok: wpmcp-pro#353 the handler reads it
                     'confirm'    => [ 'type' => 'boolean' ], // central-list-ok: wpmcp-pro#353 the handler reads it
                     'send_held_email' => [ 'type' => 'string' ], // central-list-ok: wpmcp-pro#353 follow-up send, the handler reads it
+                    'approval_id' => [ 'type' => 'string' ], // central-list-ok: wpmcp-pro#369 a person's wp-admin approval, the handler reads it
                     'session_id' => [ 'type' => 'string' ],
                 ],
                 'required'   => [ 'id' ],
@@ -5105,7 +5173,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/add-order-note',
             'free',
             'Add a private or customer note to a WooCommerce order. Emails only with notify:true, else follow_up: ask the user',
@@ -5125,10 +5193,10 @@ final class Plugin
             'woocommerce',
             'create'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/get-sales-report',
             'free',
-            'Read-only sales summary over a date range: order count, gross sales, items sold and top products by quantity. Aggregated over wc_get_orders() (HPOS- and CPT-safe)',
+            'Sales summary over a date range: order count, gross sales, items sold and top products by quantity. Aggregated over wc_get_orders() (HPOS- and CPT-safe)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5141,7 +5209,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-variations',
             'free',
             'List the variations of one variable WooCommerce product as safe summary rows (id, sku, attributes, prices, stock), with paging',
@@ -5159,7 +5227,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/update-variation',
             'free',
             'Update a WooCommerce variation: regular_price, sale_price, sku, status (publish/private), manage_stock, stock_quantity and stock_status (only while stock is unmanaged). Snapshotted; rollback-operation restores price and stock, keeps it attached to its parent and re-syncs the parent\'s price range',
@@ -5183,7 +5251,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-low-stock-products',
             'free',
             'List products and variations at or below a managed-stock threshold (default: the store\'s low-stock setting) or out of stock, as rows whose ids feed update-product/update-variation. Page while has_more is true',
@@ -5200,7 +5268,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/create-variation',
             'free',
             'Add a variation to a variable product. attributes maps each variation attribute to one of its options ("" or omitted = any); unknown attributes or options are refused. Prices, sku, status and stock follow update-variation\'s rules. rollback-operation trashes it',
@@ -5226,10 +5294,10 @@ final class Plugin
             'woocommerce',
             'create'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/delete-variation',
             'free',
-            'Permanently delete a product variation (there is no variation trash). Disabled until the site opts in via the wpmcp_enable_delete_variation filter; needs confirm:true. Snapshotted: rollback-operation resurrects it at the same id, attached to its parent',
+            'Permanently delete a product variation (there is no variation trash). Off until the wpmcp_enable_delete_variation filter opts in; needs confirm:true. Snapshotted: rollback-operation resurrects it at the same id, attached to its parent',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5244,7 +5312,7 @@ final class Plugin
             'woocommerce',
             'delete'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/bulk-update-products',
             'free',
             'Update up to 50 products and variations in one call; each item {id, ...fields} as update-product/update-variation take them, same rules and permission checks. Per item: ok, operation_id or error; one failure does not stop the rest. rollback-session on the returned session_id undoes the batch',
@@ -5269,7 +5337,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-coupons',
             'free',
             'List coupons as summary rows (id, code, status, type, amount, usage, expiry), with code search, status filter and paging',
@@ -5287,7 +5355,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/get-coupon',
             'free',
             'Read one coupon\'s full settings by id or code (limits, restrictions, usage)',
@@ -5303,7 +5371,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/create-coupon',
             'free',
             'Create a coupon. Refuses a code already in use, an unknown discount_type, a percent over 100 or an invalid email restriction. Status defaults to draft. rollback-operation trashes it',
@@ -5338,7 +5406,7 @@ final class Plugin
             'woocommerce',
             'create'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/update-coupon',
             'free',
             'Update a coupon\'s fields with the same checks as create-coupon. Snapshotted: rollback-operation restores every setting and usage history',
@@ -5374,7 +5442,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/delete-coupon',
             'free',
             'Delete a coupon (trash by default, force for permanent). Disabled until the site opts in via the wpmcp_enable_delete_coupon filter; needs confirm:true. Snapshotted: rollback-operation restores it at the same id',
@@ -5393,7 +5461,7 @@ final class Plugin
             'woocommerce',
             'delete'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/validate-coupon',
             'free',
             'Check whether a coupon code would be accepted: published, expiry, usage limits, and (when email or subtotal is given) per-customer limit, email allow-list and spend rules. Each rule reports pass, fail or skipped; cart-dependent rules are flagged',
@@ -5411,10 +5479,10 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/list-tax-rates',
             'free',
-            'List the store\'s tax classes and tax rates, filterable by class or country, with paging. Read-only',
+            'List the store\'s tax classes and rates, filterable by class or country, with paging',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5429,7 +5497,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/create-tax-rate',
             'free',
             'Create a tax rate. rate is a percentage from 0 to 100; country must be a known ISO code or "" for all; class must be standard or an existing class. rollback-operation deletes it while unchanged',
@@ -5456,7 +5524,7 @@ final class Plugin
             'woocommerce',
             'create'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/update-tax-rate',
             'free',
             'Update a tax rate with the same checks as create-tax-rate; postcodes and cities replace the whole list. Snapshotted: rollback-operation restores the row and its locations',
@@ -5484,7 +5552,7 @@ final class Plugin
             'woocommerce',
             'update'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/delete-tax-rate',
             'free',
             'Delete a tax rate. Disabled until the site opts in via the wpmcp_enable_delete_tax_rate filter; needs confirm:true. Snapshotted: rollback-operation restores it at the same id',
@@ -5502,7 +5570,7 @@ final class Plugin
             'woocommerce',
             'delete'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/plan-product-import',
             'free',
             'Plan a product import; writes nothing. Rows: sku, name, type (simple/variable), regular_price, sale_price, stock, categories, attributes, variations, images (media ids or https URLs), status. Per row: create, update (diff), skip or error; plus a plan_hash',
@@ -5519,7 +5587,7 @@ final class Plugin
             'woocommerce',
             'read'
         ));
-        $registrar->register(new Ability(
+        $register(new Ability(
             'wpmcp/apply-product-import',
             'free',
             'Apply a plan-product-import plan: same rows and mode plus its plan_hash. Refused if the store or rows changed; confirm:true above the threshold. rollback-session on its session_id undoes it',
@@ -5583,7 +5651,7 @@ final class Plugin
 
         $node_schema = [
             'type'        => 'object',
-            'description' => 'One node of the recursive sections tree. Gutenberg dialect types: group, columns, column, buttons (containers, may have children); heading{text,level}, paragraph{text}, list{items,ordered}, quote{text,citation}, image{attachment_id|url,alt}, button{text,url}, separator, spacer{height}, code{text}, html{html}, pattern{slug, top-level only} (leaves).',
+            'description' => 'One node of the sections tree. Gutenberg dialect types: group, columns, column, buttons (containers); heading{text,level}, paragraph{text}, list{items,ordered}, quote{text,citation}, image{attachment_id|url,alt}, button{text,url}, separator, spacer{height}, code{text}, html{html}, pattern{slug, top-level only} (leaves).',
             'properties'  => [
                 'type'     => [ 'type' => 'string' ],
                 'settings' => [ 'type' => 'object' ],
@@ -5595,7 +5663,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/build-page',
             'free',
-            'Compose a page from ONE declarative spec: title, a recursive sections/blocks tree, media (existing attachment ids), optional menu placement. One atomic, recoverable operation: the spec is strictly validated (node-path errors, bounded size/nodes/depth) before any write, a mid-build failure removes everything it created, and success returns one operation_id whose rollback-operation removes the page and its menu placement. Markup is composed deterministically; nothing in the spec is evaluated or executed. The spec composes block editor (Gutenberg) markup. dry_run=true validates and composes WITHOUT writing, reporting element counts per node type, nesting depth, markup size and every referential problem at once',
+            'Compose a page from ONE declarative spec: title, a recursive sections/blocks tree, media (existing attachment ids), optional menu placement. One atomic, recoverable operation: the spec is strictly validated (node-path errors, bounded size/nodes/depth) before any write, a mid-build failure removes everything it created, and success returns one operation_id whose rollback-operation removes the page and its menu placement. Markup is composed deterministically; nothing in the spec is executed. The spec composes block editor (Gutenberg) markup. dry_run=true validates and composes WITHOUT writing, reporting element counts per node type, nesting depth, markup size and every referential problem at once',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5809,12 +5877,11 @@ final class Plugin
     /**
      * Register the ACF (Advanced Custom Fields) tools as free-tier abilities.
      *
-     * Registered conditionally, gated on function_exists('acf_get_field_groups'),
-     * unlike WooCommerce and Elementor's tool groups (which register
-     * unconditionally and degrade at call time): ACF has no free/pro split of
-     * its own to key off, so absence of the plugin is the only signal, and
-     * skipping registration entirely keeps these abilities out of the
-     * catalog on sites that don't run ACF at all.
+     * Each declares ACF in its requires (wordpress-mcp#1114), so the
+     * Registrar holds them while acf_get_field_groups() is missing (ACF Pro
+     * and forks that keep that API count): they stay out of tools/list and
+     * the ability grid on sites that don't run ACF, and a call names the
+     * plugin to activate instead of an unknown tool.
      *
      * update-fields is disabled by default via the wpmcp_enable_acf_write
      * filter (checked inside Update_Fields::handle()); the ability itself is
@@ -5822,9 +5889,7 @@ final class Plugin
      */
     private function register_acf_abilities(Registrar $registrar): void
     {
-        if (! function_exists('acf_get_field_groups')) {
-            return;
-        }
+        $requires = [ 'plugin' => [ 'advanced-custom-fields' => 'Advanced Custom Fields' ], 'function' => 'acf_get_field_groups' ]; // central-list-ok: replaces the early return (wordpress-mcp#1114)
 
         $list_field_groups = new List_Field_Groups();
         $get_fields        = new Get_Fields();
@@ -5841,7 +5906,8 @@ final class Plugin
             [$list_field_groups, 'handle'],
             'edit_posts',
             'acf',
-            'read'
+            'read',
+            requires: $requires
         ));
         $registrar->register(new Ability(
             'wpmcp/get-fields',
@@ -5857,7 +5923,8 @@ final class Plugin
             [$get_fields, 'handle'],
             'edit_posts',
             'acf',
-            'read'
+            'read',
+            requires: $requires
         ));
         $registrar->register(new Ability(
             'wpmcp/update-fields',
@@ -5875,7 +5942,8 @@ final class Plugin
             [$update_fields, 'handle'],
             'edit_posts',
             'acf',
-            'update'
+            'update',
+            requires: $requires
         ));
     }
 
@@ -6140,7 +6208,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/suggest-internal-links',
             'free',
-            'Suggest related published posts a given post should link to, ranked by shared categories/tags and title keyword overlap, excluding posts it already links to',
+            'Suggest related published posts a post should link to, ranked by shared categories/tags and title keyword overlap, excluding posts it already links to',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6196,7 +6264,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-redirects',
             'free',
-            'List this site\'s redirects (the active redirect plugin\'s, else WPMCP\'s own: source path, resolved target, status code, enabled, hit count), plus pending suggestions raised when a published post was deleted or moved. Filter by enabled state or a search string. Read-only',
+            'List redirects (the active redirect plugin\'s, else WPMCP\'s own: source path, resolved target, status code, enabled, hit count), plus pending suggestions raised when a published post was deleted or moved. Filters: enabled, search',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6216,7 +6284,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/create-redirect',
             'free',
-            'Create a redirect (in the active redirect plugin, else WPMCP\'s own table) from a source path to a target URL or target_post_id (which survives slug changes). Chains are flattened to one hop and loops refused; the stored target is reported. Snapshotted; rollback-operation removes it',
+            'Create a redirect (in the active redirect plugin, else WPMCP\'s own table) from a source path to a target URL or target_post_id (survives slug changes). Chains flatten to one hop, loops are refused; the stored target is reported. Snapshotted; rollback-operation removes it',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6240,7 +6308,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-redirect',
             'free',
-            'Change one redirect: its source, target/target_post_id, status code, enabled state or notes. Only the fields you pass change. Retargeting re-runs chain flattening and loop detection. Snapshotted and reversible',
+            'Change one redirect: its source, target/target_post_id, status code, enabled state or notes. Only passed fields change. Retargeting re-runs chain flattening and loop detection. Snapshotted and reversible',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6265,7 +6333,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/delete-redirect',
             'free',
-            'Delete one redirect. The whole row is snapshotted first, so rollback-operation brings the same redirect back; use update-redirect with enabled:false instead to stop it firing while keeping its hit history',
+            'Delete one redirect, whole row snapshotted first (rollback-operation brings it back). To stop it firing but keep its hit history, use update-redirect enabled:false',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6382,7 +6450,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-tools',
             'free',
-            'List tools: name, summary, domain, operation, tier. Filters: domain, search. full:true adds descriptions, annotations; include_unavailable:true, what cannot run and why. Schemas: get-tool-schema. Read-only',
+            'List tools: name, summary, domain, operation, tier. Filters: domain, search. full:true adds descriptions, annotations; include_unavailable:true, what cannot run, why. Read-only',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6390,6 +6458,8 @@ final class Plugin
                     'full'   => [ 'type' => 'boolean' ],
                     'search' => [ 'type' => 'string' ],
                     'include_unavailable' => [ 'type' => 'boolean' ],
+                    'include_schema' => [ 'type' => 'boolean' ],
+                    'limit' => [ 'type' => 'integer' ],
                 ],
             ],
             [$list_tools, 'handle'],
@@ -6400,7 +6470,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-tool-schema',
             'free',
-            'One tool\'s contract by name: input schema, description, annotations, domain/operation/tier, availability. Read-only; list-tools finds names',
+            'One tool\'s input schema, description, annotations, tier, availability, by name. Read-only',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6416,12 +6486,15 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/call-tool',
             'free',
-            'Invoke any wpmcp tool by name with an arguments object (reaches tools compact mode hides). The target\'s own checks (capability, governance, identity scope, license, rate limit, input validation, snapshot/rollback) apply as if called directly, never widening access. Refuses non-wpmcp tools and the meta-tools',
+            'Run any wpmcp tool by name and arguments, hidden ones too, under all its own checks (never wider access). select: paths to keep, e.g. items[*].id, items[*]{id,title}',
             [
                 'type'       => 'object',
                 'properties' => [
                     'name'      => [ 'type' => 'string' ],
                     'arguments' => [ 'type' => 'object' ],
+                    'select'    => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
+                    'max_items' => [ 'type' => 'integer' ], // central-list-ok: call-tool result limits (#1711)
+                    'max_bytes' => [ 'type' => 'integer' ],
                 ],
                 'required'   => [ 'name' ],
             ],
@@ -6433,6 +6506,8 @@ final class Plugin
             true,
             false
         ));
+        $registrar->register(\WPMCP\Tools\Dispatch\Run_Plan::ability());
+        $registrar->register(\WPMCP\Tools\Dispatch\Get_Tool_Types::ability());
     }
 
     /**
@@ -6461,7 +6536,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-site-abilities',
             'free',
-            'Abilities OTHER plugins register via the Abilities API: name, summary, owning plugin, whether an input schema exists and reversible:false (bridged results are outside wpmcp rollback). Optional plugin filter. Needs the ability bridge opt-in (default off)',
+            'Abilities OTHER plugins register via the Abilities API: name, summary, owning plugin, whether an input schema exists and reversible:false (bridged results are outside wpmcp rollback). Optional plugin filter. Off until the site enables wpmcp_enable_ability_bridge',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6471,7 +6546,8 @@ final class Plugin
             [$list_site_abilities, 'handle'],
             'edit_posts',
             'bridge',
-            'read'
+            'read',
+            requires: [ 'opt_in' => 'wpmcp_enable_ability_bridge' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
         $registrar->register(new Ability(
             'wpmcp/get-site-ability',
@@ -6487,12 +6563,13 @@ final class Plugin
             [$get_site_ability, 'handle'],
             'edit_posts',
             'bridge',
-            'read'
+            'read',
+            requires: [ 'opt_in' => 'wpmcp_enable_ability_bridge' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
         $registrar->register(new Ability(
             'wpmcp/execute-site-ability',
             'free',
-            'Invoke one third-party ability by name with an arguments object. Its own permission callback always runs, plus wpmcp governance, identity scope and rate limiting. Results are reversible:false (bridged writes are outside wpmcp rollback). Refuses wpmcp\'s own abilities; needs the site bridge opt-in (default off)',
+            'Invoke one third-party ability by name with an arguments object. Its own permission callback always runs, plus wpmcp governance, identity scope and rate limiting. Results are reversible:false (bridged writes are outside wpmcp rollback). Refuses wpmcp\'s own abilities. Off until the site enables wpmcp_enable_ability_bridge',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6507,13 +6584,18 @@ final class Plugin
             'update',
             false,
             true,
-            false
+            false,
+            requires: [ 'opt_in' => 'wpmcp_enable_ability_bridge' ] // central-list-ok: opt-in gate declared on requires (wordpress-mcp#1673)
         ));
     }
 
     private ?\WPMCP\Kernel\Kernel_Boot $kernel = null;
 
-    /** The kernel boot (D11): the compiled module registry and what modules contribute. */
+    /**
+     * The kernel boot (D11): the compiled module registry and what modules contribute.
+     *
+     * @api pro
+     */
     public function kernel(): \WPMCP\Kernel\Kernel_Boot // central-list-ok: D11 kernel boot, one accessor
     {
         return $this->kernel ??= new \WPMCP\Kernel\Kernel_Boot(); // central-list-ok: D11 kernel boot

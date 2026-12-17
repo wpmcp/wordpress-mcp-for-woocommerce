@@ -50,12 +50,17 @@ if (! defined('ABSPATH')) {
  * next_offset (null on the last read) and content_hash, the sha256 of the
  * whole served document, so a caller can continue and detect that the page
  * changed between reads.
+ * @api pro
  */
 class Get_Rendered_Html
 {
+    /** @api pro */
     public const MAX_BYTES     = 1048576;
+    /** @api pro */
     public const MIN_CHUNK     = 1000;
+    /** @api pro */
     public const MAX_CHUNK     = 50000;
+    /** @api pro */
     public const DEFAULT_CHUNK = 20000;
 
     private const TIMEOUT       = 8;
@@ -69,13 +74,18 @@ class Get_Rendered_Html
     /**
      * @param null|callable(string):string[] $resolver Test seam for the DNS
      *        lookup. Defaults to the system resolver.
+     * @api pro
      */
     public function __construct(?callable $resolver = null)
     {
         $this->resolver = $resolver ?? static fn(string $host): array => (array) gethostbynamel($host);
     }
 
-    /** The IP the last handle() call pinned, or null. Test seam only. */
+    /**
+     * The IP the last handle() call pinned, or null. Test seam only.
+     *
+     * @api pro
+     */
     public function get_last_pinned_ip(): ?string
     {
         return $this->last_pinned_ip;
@@ -85,12 +95,14 @@ class Get_Rendered_Html
      * The URL a post_id, path or full URL names, after the same site-only
      * guard this tool applies (issue #703: the Query Monitor page profile
      * fetches through the same rules). Throws InvalidArgumentException.
+     * @api pro
      */
     public function target(array $args): string
     {
         return $this->resolve_target($args);
     }
 
+    /** @api pro */
     public function handle(array $args): array
     {
         $has_chunk  = isset($args['chunk']) && '' !== $args['chunk'];
@@ -111,6 +123,18 @@ class Get_Rendered_Html
             $body = substr($body, 0, self::char_boundary($body, self::MAX_BYTES));
         }
         $fetched_bytes = strlen($body);
+
+        // wpmcp-pro#27: which Elementor elements the visitor view carries,
+        // read from the whole fetched document before any reduction.
+        $want_map   = true === ($args['render_map'] ?? false);
+        $render_map = null;
+        if ($want_map) {
+            $map_post   = is_numeric($args['post_id'] ?? null) ? (int) $args['post_id'] : url_to_postid($final_url);
+            $render_map = $map_post > 0 ? Elementor_Render_Map::for_post($map_post, $body) : null;
+            if (null !== $render_map) {
+                $render_map['screenshot'] = Elementor_Render_Map::recipe($final_url, $render_map['elements']);
+            }
+        }
 
         $text_only = ! empty($args['text_only']);
         if ($text_only || ! empty($args['strip_scripts'])) {
@@ -158,7 +182,7 @@ class Get_Rendered_Html
             'next_offset'   => $end < $total ? $end : null,
             'content_hash'  => hash('sha256', $body),
             'content'       => (string) substr($body, $start, $end - $start),
-        ];
+        ] + ($want_map ? ['render_map' => $render_map] : []);
     }
 
     /**

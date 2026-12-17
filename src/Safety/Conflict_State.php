@@ -43,6 +43,12 @@ if (! defined('ABSPATH')) {
  *   wpmcp-pro#286). The integration's restore narrows to the same entries,
  *   and keeps anything shared (TablePress's last_id) safe on its own.
  *
+ * - plugin_table_rows, for the kinds in ROW_KINDS only: `rows`, every
+ *   captured row as it is stored now (the rows the undo would put back,
+ *   rows a create added included). A row someone edited, added or removed
+ *   under the captured ids since is a conflict. Other kinds keep no
+ *   fingerprint and stay unchecked, as before.
+ *
  * Undo points recorded before scopes existed carry only a whole-object
  * fingerprint (after_hash, format 1) or none (released 2.0.x). Format 1 is
  * compared with legacy_fingerprint(), the exact format-1 algorithm, and
@@ -51,19 +57,36 @@ if (! defined('ABSPATH')) {
  *
  * The editor lock is not part of any of this: a post another user is
  * editing refuses the undo before anything is compared (Edit_Lock).
+ * @api pro
  */
 final class Conflict_State
 {
-    /** Object types with a fingerprint. */
+    /**
+     * Object types with a fingerprint.
+     *
+     * @api pro
+     */
     public const TYPES = [ 'post', 'option' ];
 
-    /** The snapshot data key holding an undo point's scope. */
+    /**
+     * The snapshot data key holding an undo point's scope.
+     *
+     * @api pro
+     */
     public const SCOPE_KEY = 'conflict_scope';
 
-    /** The scope format version. */
+    /**
+     * The scope format version.
+     *
+     * @api pro
+     */
     public const SCOPE_VERSION = 2;
 
-    /** The snapshot data key a rollback sets to the scope keys a post restore is limited to. */
+    /**
+     * The snapshot data key a rollback sets to the scope keys a post restore is limited to.
+     *
+     * @api pro
+     */
     public const RESTORE_KEYS = 'restore_keys';
 
     /** Post columns a post undo writes back and a person can change. */
@@ -88,15 +111,40 @@ final class Conflict_State
     ];
 
     /**
-     * Volatile keys that are bookkeeping, not caches: a post undo leaves
-     * them as they are. Every other volatile key is a cache or a marker
-     * derived from the content, and a post undo drops it, so its owner
-     * rebuilds it from the restored content (Elementor re-runs its prop type
-     * migrations when `_elementor_migrations_state_*` is missing; keeping the
-     * current marker would let it skip migrating an older layout the undo
-     * brought back). A key the filter adds is treated as a cache.
+     * The volatile keys a post undo deletes, an explicit list (never a
+     * filter, never a prefix family): caches and markers of the restored
+     * document itself that their owner rebuilds from the restored content.
+     * Deleting one is a write, so only keys whose owner is known to
+     * regenerate them on the next load are here. Every other volatile key
+     * (bookkeeping such as the edit lock, a key the filter adds, an
+     * unrecognized key a volatile prefix matches) keeps what it holds now.
+     * Only the restored post's own meta is ever touched: no option and no
+     * other post's meta.
      */
-    private const KEPT_ON_UNDO = [ '_edit_lock', '_edit_last', '_encloseme', '_pingme', '_thumbnail_id_preview' ];
+    private const DROPPED_ON_UNDO = [
+        '_elementor_css', '_elementor_element_cache', '_elementor_page_assets', '_elementor_inline_svg',
+        '_elementor_screenshot', '_elementor_screenshot_failed',
+        // Elementor 4.x global classes: the per-document usage index flags
+        // (Global_Classes_Relations rebuilds them on the next read).
+        '_elementor_global_class_usage_indexed', '_elementor_global_class_usage_indexed_preview',
+        '_themeisle_gutenberg_block_stylesheet', '_themeisle_gutenberg_block_styles', '_eb_reusable_block_ids',
+        '_uag_page_assets', '_uag_css_file_name', '_uag_js_file_name', 'stackable_optimized_css', 'stackable_optimized_css_raw',
+    ];
+
+    /**
+     * The meta keys Elementor 4.x runs prop type migrations on, per
+     * document (Migrations_Orchestrator::migrate() callers). Each has a
+     * per-document marker, `_elementor_migrations_state_` plus the first 4
+     * hex digits of md5(key) (Migrations_Cache::get_cache_meta_key()); a
+     * post undo deletes exactly these markers, so Elementor migrates the
+     * restored data again on its next load instead of trusting a marker
+     * written for the data the undo replaced. Elementor's site-wide
+     * migration state (options) and every other document's markers are
+     * never touched.
+     */
+    private const ELEMENTOR_MIGRATED_META = [
+        '_elementor_data', '_elementor_default_style_data', '_elementor_global_class_data', '_elementor_global_class_data_preview',
+    ];
 
     /** The format-1 volatile list, frozen: legacy_fingerprint() must hash exactly as format 1 did. */
     private const LEGACY_VOLATILE_META = [
@@ -107,9 +155,51 @@ final class Conflict_State
         '_uag_page_assets', '_uag_css_file_name', '_uag_js_file_name', 'stackable_optimized_css', 'stackable_optimized_css_raw',
     ];
 
-    public static function supports(string $object_type): bool
+    /**
+     * Plugin table row kinds with a fingerprint (Plugin_Table_Rows_Snapshot kinds).
+     *
+     * @api pro
+     */
+    public const ROW_KINDS = [ 'jet_engine' ];
+
+    /**
+     * Whether this object has a fingerprint. A plugin_table_rows target has
+     * one only for a kind in ROW_KINDS, so $object_id is needed for it.
+     * @api pro
+     */
+    public static function supports(string $object_type, mixed $object_id = null): bool
     {
+        if (Plugin_Table_Rows_Snapshot::TYPE === $object_type) {
+            return is_string($object_id) && in_array(Plugin_Table_Rows_Snapshot::parse($object_id)['kind'], self::ROW_KINDS, true);
+        }
         return in_array($object_type, self::TYPES, true);
+    }
+
+    /**
+     * The hash of a row set: the captured rows of a plugin_table_rows key,
+     * as stored now (absent: null), or as a snapshot's before-image.
+     *
+     * @param array<array-key, mixed>|null $rows
+     */
+    private static function rows_hash(?array $rows): string
+    {
+        if (null === $rows) {
+            return hash('sha256', 'absent');
+        }
+        $normal = [];
+        foreach ($rows as $row) {
+            $row = self::map($row);
+            ksort($row, SORT_STRING);
+            $normal[] = array_map(static fn (mixed $v): ?string => null === $v ? null : self::text($v), $row);
+        }
+        return hash('sha256', 'rows:' . (string) wp_json_encode($normal));
+    }
+
+    /** @return array<array-key, mixed>|null the rows of a key now, or null when its table is gone. */
+    private static function rows_now(string $key): ?array
+    {
+        $data = self::map(Plugin_Table_Rows_Snapshot::capture($key)['data'] ?? []);
+        return true !== ($data['table_exists'] ?? false) ? null : self::map($data['rows'] ?? []);
     }
 
     /**
@@ -117,13 +207,18 @@ final class Conflict_State
      * volatile list), read fresh, or null for a type without one. Used where
      * a write checks its own object between two moments (Safe_Mutation's
      * recovery), never to compare against an undo point's scope.
+     * @api pro
      */
     public static function fingerprint(string $object_type, mixed $object_id): ?string
     {
         return self::whole($object_type, $object_id, null);
     }
 
-    /** The format-1 fingerprint, exactly as format-1 undo points recorded it. */
+    /**
+     * The format-1 fingerprint, exactly as format-1 undo points recorded it.
+     *
+     * @api pro
+     */
     public static function legacy_fingerprint(string $object_type, mixed $object_id): ?string
     {
         return self::whole($object_type, $object_id, self::LEGACY_VOLATILE_META);
@@ -142,6 +237,9 @@ final class Conflict_State
         if ('option' === $object_type && is_string($object_id) && '' !== $object_id) {
             $value = self::option_raw($object_id);
             return hash('sha256', null === $value ? 'absent' : 'value:' . self::text($value));
+        }
+        if (self::supports($object_type, $object_id) && is_string($object_id)) {
+            return self::rows_hash(self::rows_now($object_id));
         }
 
         return null;
@@ -364,6 +462,7 @@ final class Conflict_State
      *
      * @param array<int, string> $keys
      * @return array<string, string>
+     * @api pro
      */
     public static function current(string $object_type, mixed $object_id, array $keys): array
     {
@@ -378,6 +477,11 @@ final class Conflict_State
             foreach ($keys as $key) {
                 $out[ $key ] = self::option_key_hash($object_id, $key, $raw);
             }
+        } elseif (self::supports($object_type, $object_id) && is_string($object_id)) {
+            $hash = self::rows_hash(self::rows_now($object_id));
+            foreach ($keys as $key) {
+                $out[ $key ] = $hash;
+            }
         }
         ksort($out, SORT_STRING);
 
@@ -390,6 +494,7 @@ final class Conflict_State
      * @param array<array-key, mixed> $snapshot
      * @param array<int, string>      $keys
      * @return array<string, string>
+     * @api pro
      */
     public static function before(array $snapshot, array $keys): array
     {
@@ -407,6 +512,11 @@ final class Conflict_State
             foreach ($keys as $key) {
                 $out[ $key ] = self::option_key_hash($name, $key, $raw);
             }
+        } elseif (Plugin_Table_Rows_Snapshot::TYPE === $type) {
+            $hash = self::rows_hash(true !== ($data['table_exists'] ?? false) ? null : self::map($data['rows'] ?? []));
+            foreach ($keys as $key) {
+                $out[ $key ] = $hash;
+            }
         }
         ksort($out, SORT_STRING);
 
@@ -419,6 +529,7 @@ final class Conflict_State
      *
      * @param array<array-key, mixed> $snapshot
      * @return array<string, string>|null
+     * @api pro
      */
     public static function scope(array $snapshot): ?array
     {
@@ -439,6 +550,7 @@ final class Conflict_State
      * hash columns.
      *
      * @param array<string, string> $map
+     * @api pro
      */
     public static function digest(array $map): string
     {
@@ -454,10 +566,11 @@ final class Conflict_State
      * record_after() can record that moment even when it runs later.
      *
      * @return array<string, string>|null
+     * @api pro
      */
     public static function scope_now(string $operation_id, string $object_type, mixed $object_id): ?array
     {
-        if (! self::supports($object_type)) {
+        if (! self::supports($object_type, $object_id)) {
             return null;
         }
         $row      = Snapshot_Store::get_by_operation($operation_id);
@@ -468,6 +581,8 @@ final class Conflict_State
         $data = self::map($snapshot['data'] ?? []);
         if ('post' === $object_type) {
             $keys = self::post_footprint(self::snapshot_post_state($data), self::post_state(is_numeric($object_id) ? (int) $object_id : 0));
+        } elseif (Plugin_Table_Rows_Snapshot::TYPE === $object_type) {
+            $keys = [ 'rows' ];
         } else {
             $entries = self::option_entries(self::text($object_id), $data);
             $keys    = null === $entries ? [ 'option' ] : array_map(static fn (string $e): string => 'entry:' . $e, $entries);
@@ -488,10 +603,11 @@ final class Conflict_State
      * used only when the undo point cannot be read back.
      *
      * @param array<string, string>|null $scope
+     * @api pro
      */
     public static function record_after(string $operation_id, string $object_type, mixed $object_id, ?string $fingerprint = null, ?string $before = null, ?array $scope = null): void
     {
-        if (! self::supports($object_type)) {
+        if (! self::supports($object_type, $object_id)) {
             return;
         }
         $after = $scope ?? self::scope_now($operation_id, $object_type, $object_id);
@@ -520,13 +636,15 @@ final class Conflict_State
      * point without a scope always did) gets the snapshot's values, or is
      * removed when the snapshot has none. A key outside it keeps what it
      * holds now, and one deleted since stays deleted. Volatile keys are never
-     * written back: caches and load markers are removed so their owners
-     * rebuild them, bookkeeping (KEPT_ON_UNDO) keeps what it holds now.
+     * written back: the caches and load markers of DROPPED_ON_UNDO and
+     * ELEMENTOR_MIGRATED_META are removed so their owners rebuild them; any
+     * other volatile key keeps what it holds now (dropped_on_undo()).
      *
      * @param array<array-key, mixed>  $snapshotted Meta in the snapshot.
      * @param array<array-key, mixed>  $current     Meta now.
      * @param array<int, string>|null  $keys        The scope keys the restore covers.
      * @return array{restore: array<string, mixed>, delete: array<int, string>}
+     * @api pro
      */
     public static function restore_plan(array $snapshotted, array $current, ?array $keys): array
     {
@@ -535,7 +653,7 @@ final class Conflict_State
         foreach ($names as $name) {
             $now = array_key_exists($name, $current);
             if (self::is_volatile($name)) {
-                if ($now && self::matches($name, self::KEPT_ON_UNDO)) {
+                if ($now && ! self::dropped_on_undo($name)) {
                     $restore[ $name ] = $current[ $name ];
                 }
                 continue;
@@ -563,6 +681,7 @@ final class Conflict_State
      * @param array<array-key, mixed> $current     The row now.
      * @param array<int, string>      $keys
      * @return array<array-key, mixed>
+     * @api pro
      */
     public static function scoped_columns(array $snapshotted, array $current, array $keys): array
     {
@@ -579,10 +698,32 @@ final class Conflict_State
      * Whether a scoped post restore covers this taxonomy.
      *
      * @param array<int, string>|null $keys
+     * @api pro
      */
     public static function covers_terms(?array $keys, string $taxonomy): bool
     {
         return null === $keys || in_array('terms:' . $taxonomy, $keys, true);
+    }
+
+    /**
+     * Whether a post undo deletes this volatile meta key of the restored
+     * post: one of DROPPED_ON_UNDO, an Elementor migration marker of
+     * ELEMENTOR_MIGRATED_META, or WordPress's own oEmbed cache of the post
+     * (`_oembed_<md5>`, `_oembed_time_<md5>`).
+     * @api pro
+     */
+    public static function dropped_on_undo(string $key): bool
+    {
+        if (in_array($key, self::DROPPED_ON_UNDO, true)) {
+            return true;
+        }
+        foreach (self::ELEMENTOR_MIGRATED_META as $migrated) {
+            if ('_elementor_migrations_state_' . substr(md5($migrated), 0, 4) === $key) {
+                return true;
+            }
+        }
+
+        return 1 === preg_match('/^_oembed_(time_)?[0-9a-f]{32}$/', $key);
     }
 
     /**
@@ -595,6 +736,7 @@ final class Conflict_State
      *
      * @param array<array-key, mixed> $snapshot
      * @return array<int, string>
+     * @api pro
      */
     public static function differences(array $snapshot, string $object_type, mixed $object_id): array
     {
@@ -607,10 +749,14 @@ final class Conflict_State
         if ('option' === $object_type && is_string($object_id) && '' !== $object_id) {
             return self::before($snapshot, [ 'option' ]) === self::current('option', $object_id, [ 'option' ]) ? [] : [ 'option' ];
         }
+        if (self::supports($object_type, $object_id)) {
+            return self::before($snapshot, [ 'rows' ]) === self::current($object_type, $object_id, [ 'rows' ]) ? [] : [ 'rows' ];
+        }
 
         return [];
     }
 
+    /** @api pro */
     public static function is_volatile(string $key): bool
     {
         $volatile = apply_filters('wpmcp_conflict_volatile_meta', self::VOLATILE_META);

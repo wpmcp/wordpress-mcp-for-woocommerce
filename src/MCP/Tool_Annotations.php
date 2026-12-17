@@ -2,8 +2,6 @@
 
 namespace WPMCP\MCP;
 
-use WPMCP\Governance\Opt_In_Gates;
-
 if (! defined('ABSPATH')) {
     exit;
 }
@@ -28,10 +26,12 @@ if (! defined('ABSPATH')) {
  *  - A short suffix on the description ("Off until the site enables
  *    wpmcp_enable_db_writes."), for the model, at most SUFFIX_MAX bytes and
  *    only where the description does not already name the requirement.
+ *    A required plugin is not stated: the tool is listed only while it is
+ *    loaded (wordpress-mcp#1114).
  *
- * The requirements come from requires(): the default-off opt-in gate
- * (Opt_In_Gates) and, once abilities declare one (issue #627), an
- * Ability::$requires array with the same keys. Per-user requirements
+ * The requirements come from requires(): the ability's own
+ * Ability::$requires, where the default-off opt-in gates are declared too
+ * (requires['opt_in'], Opt_In_Gates, wordpress-mcp#1673). Per-user requirements
  * (capability, identity scope) are left out on purpose: tools/list must
  * not describe one user's grants to another.
  */
@@ -59,7 +59,11 @@ final class Tool_Annotations
      * name), constant, multisite, plugin (slug => label). The tier is not
      * one: a Pro tool is only listed where Pro is active, so on the wire
      * it could never be the reason a call fails, and naming it on some
-     * 200 tools would cost about 7 KB a listing for nothing.
+     * 200 tools would cost about 7 KB a listing for nothing. The plugin
+     * stays in _meta but is not stated in the description, for the same
+     * reason: a tool whose plugin is not loaded is held, not listed
+     * (wordpress-mcp#1114). class, function and refusal say how the plugin
+     * is detected and refused, not what is required, and are left out.
      *
      * @return array<string,mixed>
      */
@@ -68,13 +72,8 @@ final class Tool_Annotations
         $requires = [];
         if (property_exists($ability, 'requires') && is_array($ability->requires)) {
             $requires = $ability->requires;
-            unset($requires['tier']);
+            unset($requires['tier'], $requires['class'], $requires['function'], $requires['refusal']);
         }
-        $filter = Opt_In_Gates::filter_for($ability->name);
-        if (null !== $filter && ! isset($requires['opt_in'])) {
-            $requires['opt_in'] = $filter;
-        }
-
         return $requires;
     }
 
@@ -86,9 +85,6 @@ final class Tool_Annotations
     public static function suffix(array $requires): string
     {
         $parts = [];
-        if (! empty($requires['plugin']) && is_array($requires['plugin'])) {
-            $parts[] = 'Needs: ' . implode(', ', array_map('strval', $requires['plugin'])) . ' active.';
-        }
         if (! empty($requires['multisite'])) {
             $parts[] = 'Needs multisite.';
         }
@@ -116,16 +112,8 @@ final class Tool_Annotations
     public static function described(string $description, array $requires): string
     {
         $missing = [];
-        foreach ([ 'plugin', 'multisite', 'opt_in', 'constant' ] as $key) {
+        foreach ([ 'multisite', 'opt_in', 'constant' ] as $key) {
             if (empty($requires[ $key ])) {
-                continue;
-            }
-            if ('plugin' === $key) {
-                $labels = is_array($requires['plugin']) ? array_map('strval', $requires['plugin']) : [];
-                $unnamed = array_filter($labels, static fn (string $label): bool => false === stripos($description, $label));
-                if ([] !== $unnamed) {
-                    $missing['plugin'] = $unnamed;
-                }
                 continue;
             }
             $named = 'multisite' === $key ? 'multisite' : (string) $requires[ $key ];
