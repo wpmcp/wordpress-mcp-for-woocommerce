@@ -2,9 +2,9 @@
 Contributors: fahdi
 Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.3.0
+Stable tag: 2.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,6 +34,7 @@ The difference: **a snapshot before each supported write.** A wrong bulk price u
 * Store content: pages, posts, Gutenberg blocks, menus, media
 * SEO metadata through Yoast SEO, Rank Math, or SEOPress
 * Site context, diagnostics, exports, and scheduled maintenance
+* Page checks (read): after an edit, get-rendered-html answers up to 10 yes or no questions about the published page (its H1, the title in the browser tab, text that must be there or gone, where a link points) in one small call, each as pass, fail or inconclusive
 * Media library work, including stock image search and import
 * Security scans, performance analysis, and plugin/theme installs and updates from WordPress.org
 * A snapshot before each supported write, one-click restore, and an audit log of every tool call
@@ -143,6 +144,14 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.4.0 =
+Page checks: after an edit, an AI app can ask up to 10 yes or no questions about the published page, the title in the browser tab included, and get each answer back as pass, fail or inconclusive in one small call. Also WordPress 7.2 support, and a fix for edits undone with "Verification failed" for users who cannot post unfiltered HTML.
+
+* New: page checks on get-rendered-html. After an edit, an AI app sends up to 10 checks about the page a logged-out visitor receives: h1_equals (the main heading), title_equals (the title in the browser tab, with the site name the theme or SEO plugin adds), text_contains and text_absent (text that must be there or must be gone) and link_equals (where a link with a given text points). Each comes back as pass, fail or inconclusive with a reason, and checks_only leaves the page itself out of the answer, so confirming an edit takes a few hundred bytes instead of the whole page. Nothing uncertain passes: a page that redirects, is over the size cap or cannot be read for sure gives inconclusive.
+* Fixed: get-rendered-html reported a page cut at its 1 MB cap as complete. It now says the page was cut.
+* Tested with WordPress 7.2 (Tested up to: 7.2).
+* Fixed: block edits and template and template part saves by a user without the unfiltered_html capability (authors and contributors, site admins and editors on a multisite network who are not super admins, and every user on a site that sets DISALLOW_UNFILTERED_HTML) were rolled back with "Verification failed; change rolled back" when WordPress only reformatted the saved markup, for example by writing tag attributes in another order. WordPress 7.2's new HTML filtering does that on nearly every save, so on 7.2 almost every such edit was refused. Each write is now checked against what WordPress actually stored, and the content hash returned is that of the stored content, so the next edit chains correctly. A save that would change what the content means is still refused and rolled back.
 
 = 2.3.0 =
 A safety release for stores. Order moves that can capture or void a payment are now confirmed by you, not by the AI, read tools describe the fields of their answers, and one chat's changes are undone together. Read "Changed defaults" before upgrading.
@@ -281,6 +290,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.4.0 =
+Page checks: an AI app can confirm an edit on the published page (heading, browser tab title, text, links) in one small call. WordPress 7.2 support, and a fix for edits rolled back with "Verification failed" for users without unfiltered_html.
 
 = 2.3.0 =
 Changed defaults: you, not the AI, confirm order moves that can capture or void a payment, and activating a plugin the AI installed needs the install-activation opt-in. Read the changelog before upgrading a store.

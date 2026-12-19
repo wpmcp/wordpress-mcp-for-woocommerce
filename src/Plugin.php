@@ -1338,7 +1338,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/duplicate-post',
             'free',
-            'Copy a post or CPT entry (content, meta, terms, builder data; children optional) as a draft or with status. stage:true: a linked draft to edit; diff_stage: what publishing it changes; publish_stage:<stage id> writes it over the original (same ID, URL; refused if the original changed, unless force; undo: rollback-operation); discard_stage deletes it',
+            'Copy a post (content, meta, terms, builder data; children optional) as a draft or with status. stage:true: a linked draft to edit; diff_stage: what publishing it changes; publish_stage:<stage id> writes it over the original (same ID, URL; refused if the original changed, unless force; undo: rollback-operation); discard_stage deletes it',
             [
                 'type'       => 'object',
                 // post_id is not required: publish_stage and discard_stage
@@ -2216,7 +2216,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/manage-updates',
             'free',
-            'Update WordPress core or set plugin/theme auto-updates. type=core applies the offered core update (or pending DB upgrade); needs confirm:true and a full backup (trigger-backup type=full) under 1h old; refuses if expected_version differs from the offer. A core update cannot be snapshot-rolled-back; restore that backup to revert. type=plugin|theme + item + enabled sets auto-update (undoable). type=plugins|themes: action=plan lists pending updates; run (opt-in wpmcp_enable_safe_updates, confirm:true) snapshots each, updates, checks the site and auto-restores a broken one; status (run_id); restore (run_id, items)',
+            'Update WordPress core or set plugin/theme auto-updates. type=core applies the offered core update (or pending DB upgrade); needs confirm:true and a full backup (trigger-backup type=full) under 1h old; refuses if expected_version differs from the offer. A core update cannot be snapshot-rolled-back; restore that backup. type=plugin|theme + item + enabled sets auto-update (undoable). type=plugins|themes: action=plan lists pending updates; run (opt-in wpmcp_enable_safe_updates, confirm:true) snapshots each, updates, checks the site and auto-restores a broken one; status (run_id); restore (run_id, items)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2668,7 +2668,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/search-content',
             'free',
-            'Search all site text, incl. what post_content search misses: Elementor and Bricks settings, block attributes, template parts, reusable blocks and nav menus. Each hit has a location (block path, element id or menu item id) and a snippet. Read-only; hits re-checked against read_post. Empty index: run reindex-search',
+            'Search all site text, also what post_content misses: Elementor and Bricks settings, block attributes, template parts, reusable blocks and nav menus. Each hit has a location (block path, element id or menu item id) and a snippet. Hits re-checked against read_post. Empty index: run reindex-search',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3162,7 +3162,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-page-snapshot',
             'free',
-            'One-call page digest from stored post_content or Elementor data: structure counts, outline, media and link inventory, builder detection, SEO-lite signals (content_coverage flags builder page gaps). Heavy sections (global_tokens, responsive_overrides) opt-in via sections. Size-capped',
+            'Page digest from stored post_content or Elementor data: structure counts, outline, media and link inventory, builder detection, SEO-lite signals (content_coverage flags builder page gaps). Heavy sections (global_tokens, responsive_overrides) opt-in via sections. Size-capped',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3194,7 +3194,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-rendered-html',
             'free',
-            'Visitor-view HTML of a page (post_id or url/path), chunked; render_map: Elementor faults, screenshot recipe',
+            'Visitor-view HTML of a page (post_id/url), chunked; checks: H1, title, text, link after edits; render_map: Elementor faults, screenshot recipe',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3206,7 +3206,7 @@ final class Plugin
                     'strip_scripts' => [ 'type' => 'boolean' ],
                     'text_only'     => [ 'type' => 'boolean' ],
                     'render_map'    => [ 'type' => 'boolean' ],
-                ],
+                ] + \WPMCP\Tools\Context\Page_Check_Input::schema_properties(),
             ],
             [$get_rendered_html, 'handle'],
             'edit_posts',
@@ -3940,7 +3940,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/export-content',
             'free',
-            'WXR export via core export_wp(), narrowed by content, author, start_date, end_date, status, to a protected uploads dir; returns path, size, count. Once per PHP process (core limit). mirror:true instead writes builder pages as stable JSON for git (post_id, or all 50 per page)',
+            'WXR export narrowed by content, author, start_date, end_date, status, to a protected uploads dir; returns path, size, count. Once per process. mirror:true instead writes builder pages as stable JSON for git (post_id, or all 50 per page)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4538,7 +4538,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-analytics-summary',
             'free',
-            'Sessions/users/pageviews summary over a date range (Y-m-d; default: 28 days to yesterday) from the stats plugin in source (default: first active) or Google Site Kit. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
+            'Sessions/users/pageviews summary (Y-m-d; default 28 days to yesterday) from the stats plugin in source (default: first active) or Google Site Kit. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4556,7 +4556,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-top-pages',
             'free',
-            'Top pages by pageviews over a date range (Y-m-d; default: 28 days to yesterday) from the stats plugin in source or Google Site Kit; limit default 10, max 100. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
+            'Top pages by pageviews (Y-m-d; default 28 days to yesterday) from the stats plugin in source or Google Site Kit; limit default 10, max 100. Site Kit reads run as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4575,7 +4575,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-search-console-summary',
             'free',
-            'Clicks/impressions/ctr/position summary over a date range (Y-m-d; default: 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
+            'Clicks/impressions/ctr/position summary (Y-m-d; default 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; one not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never zeros',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4592,7 +4592,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-search-console-queries',
             'free',
-            'Top search queries by clicks over a date range (Y-m-d; default: 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; limit default 10, max 100. One not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
+            'Top search queries by clicks (Y-m-d; default 28 days to yesterday) from Google Site Kit Search Console, read as the signed-in user; limit default 10, max 100. One not connected to Google needs wpmcp_enable_sitekit_shared_reads. A failed read is an error, never an empty list',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4688,7 +4688,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/delete-transient',
             'free',
-            'Delete one named transient (cache data, not snapshotted) or run cleanup: expired_transients, revisions (beyond keep newest per post, default 5), auto_drafts (7+ days old), trash (older than days, default 0), spam_comments, orphaned_meta. Dry run by default (counts, bytes, sample ids); dry_run:false+confirm applies up to 200 items/10s, with a cursor to resume. rollback-operation undoes all but transients; attachments and parents are skipped',
+            'Delete one transient (cache data, not snapshotted) or run cleanup: expired_transients, revisions (beyond keep newest per post, default 5), auto_drafts (7+ days old), trash (older than days, default 0), spam_comments, orphaned_meta. Dry run by default (counts, bytes, sample ids); dry_run:false+confirm applies up to 200 items/10s, with a cursor to resume. rollback-operation undoes all but transients; attachments and parents are skipped',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4710,7 +4710,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/get-site-health',
             'free',
-            'Run Site Health tests, plugin-added ones included, as plain text. Async tests past timeout seconds (default 10, max 30) report not completed. cached: last full run. mail_test: how mail is sent (no secrets); your or admin email + confirm sends a test (manage_options, rate limited)',
+            'Run all Site Health tests as plain text. Async tests past timeout seconds (default 10, max 30) report not completed. cached: last full run. mail_test: how mail is sent (no secrets); your or admin email + confirm sends a test (manage_options, rate limited)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -5315,7 +5315,7 @@ final class Plugin
         $register(new Ability(
             'wpmcp/bulk-update-products',
             'free',
-            'Update up to 50 products and variations in one call; each item {id, ...fields} as update-product/update-variation take them, same rules and permission checks. Per item: ok, operation_id or error; one failure does not stop the rest. rollback-session on the returned session_id undoes the batch',
+            'Update up to 50 products and variations; each item {id, ...fields} as update-product/update-variation take them, same rules and permission checks. Per item: ok, operation_id or error; one failure does not stop the rest. rollback-session on the returned session_id undoes the batch',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6569,7 +6569,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/execute-site-ability',
             'free',
-            'Invoke one third-party ability by name with an arguments object. Its own permission callback always runs, plus wpmcp governance, identity scope and rate limiting. Results are reversible:false (bridged writes are outside wpmcp rollback). Refuses wpmcp\'s own abilities. Off until the site enables wpmcp_enable_ability_bridge',
+            'Invoke one third-party ability by name with an arguments object. Its own permission callback always runs, plus wpmcp governance, identity scope and rate limiting. Results are reversible:false (no rollback). Refuses wpmcp\'s own abilities. Off until the site enables wpmcp_enable_ability_bridge',
             [
                 'type'       => 'object',
                 'properties' => [
