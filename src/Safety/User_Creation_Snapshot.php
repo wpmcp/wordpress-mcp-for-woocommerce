@@ -16,11 +16,13 @@ if (! defined('ABSPATH')) {
  * Like Post_Creation_Snapshot, there is no prior state to capture, so the
  * row records what the call made: the user id, the login, and a fingerprint
  * of the account as the call left it (the wp_users row, password hash and
- * activation key included, and every usermeta row). It holds no email
+ * activation key included, and every usermeta row but WooCommerce's
+ * last_update stamp, which every profile save renews). It holds no email
  * address or other profile value in the clear.
  *
  * Undoing it deletes the user, and only a user nothing depends on: one who
- * authored no post of any type or status, wrote no comment and owns no link,
+ * authored no post of any type or status, wrote no comment, owns no link and
+ * is the customer of no WooCommerce order,
  * whose account is unchanged since (a new password, a login, a profile or
  * role edit all change the fingerprint), and, on a network, who belongs to
  * this site only. Otherwise the undo is refused with the reason and nothing
@@ -58,6 +60,7 @@ class User_Creation_Snapshot
                     'data'        => [
                         'user_login'  => (string) $user->user_login,
                         'fingerprint' => self::fingerprint($user_id),
+                        'keyless'     => self::fingerprint($user_id, true),
                     ],
                 ],
                 $tool_name,
@@ -100,7 +103,10 @@ class User_Creation_Snapshot
         if ($content > 0) {
             return sprintf('user %d has %d item(s) of content (posts of any type or status, comments or links), so it was kept: undoing a creation never deletes or reassigns content.', $user_id, $content);
         }
-        if (! hash_equals((string) ($snapshot['data']['fingerprint'] ?? ''), self::fingerprint($user_id))) {
+        if (self::has_orders($user_id)) {
+            return sprintf('user %d has at least one store order, so it was kept: undoing a creation never takes the customer off an order.', $user_id);
+        }
+        if (! self::unchanged($user_id, (array) ($snapshot['data'] ?? []))) {
             return sprintf('user %d changed since create-user made it (a new password, a login, or a profile, role or settings change), so it was kept.', $user_id);
         }
         if (is_multisite() && count(get_blogs_of_user($user_id, true)) > 1) {
@@ -159,14 +165,82 @@ class User_Creation_Snapshot
         return $posts + $comments + $links;
     }
 
-    /** The wp_users row and every usermeta row of the user, as one hash. */
-    private static function fingerprint(int $user_id): string
+    /**
+     * Whether any WooCommerce order, of any type or status, names the user
+     * as its customer. Orders may live in WooCommerce's own tables, which
+     * content_count() does not read (wordpress-mcp#1910).
+     */
+    private static function has_orders(int $user_id): bool
+    {
+        if (! function_exists('wc_get_orders') || ! function_exists('wc_get_order_types') || ! function_exists('wc_get_order_statuses')) {
+            return false;
+        }
+        $statuses = wc_get_order_statuses();
+        $found    = wc_get_orders([
+            'customer_id' => $user_id,
+            'type'        => wc_get_order_types(),
+            'status'      => array_merge(is_array($statuses) ? array_keys($statuses) : [], [ 'trash', 'auto-draft', 'checkout-draft' ]),
+            'limit'       => 1,
+            'return'      => 'ids',
+        ]);
+
+        return [] !== $found;
+    }
+
+    /**
+     * Whether the account is as create-user left it. The set-password key
+     * may be the one difference, and only when a write that has been
+     * undone is what emptied it: a login empties it too, so an empty key by
+     * itself proves nothing and keeps the user (wordpress-mcp#1909).
+     *
+     * @param array<array-key, mixed> $data the creation row's data
+     */
+    private static function unchanged(int $user_id, array $data): bool
+    {
+        // Rows recorded before wordpress-mcp#1914 hold the stamp as well.
+        $now     = [ self::fingerprint($user_id), self::fingerprint($user_id, false, true) ];
+        $matches = static fn (mixed $recorded): bool => is_string($recorded) && in_array($recorded, $now, true);
+
+        return $matches($data['fingerprint'] ?? null)
+            || ($matches($data['keyless'] ?? null) && self::undone_edit_cleared_key($user_id));
+    }
+
+    /** Whether a write to this user that emptied the key has been undone. */
+    private static function undone_edit_cleared_key(int $user_id): bool
+    {
+        foreach (Snapshot_Store::undone_blobs('user', $user_id) as $blob) {
+            try {
+                $data = Snapshot::unserialize($blob)['data'] ?? null;
+            } catch (\RuntimeException $e) {
+                continue; // An unreadable row proves nothing.
+            }
+            if (is_array($data) && true === ($data['cleared_key'] ?? null)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The wp_users row and every usermeta row of the user, as one hash.
+     *
+     * @param bool $keyless Read the set-password key as empty.
+     * @param bool $stamped Include WooCommerce's last_update stamp.
+     */
+    private static function fingerprint(int $user_id, bool $keyless = false, bool $stamped = false): string
     {
         global $wpdb;
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the raw rows, uncached: the fingerprint must see what is stored now, not a cached user object.
         $row  = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE ID = %d', $wpdb->users, $user_id), ARRAY_A);
         $meta = $wpdb->get_results($wpdb->prepare('SELECT meta_key, meta_value FROM %i WHERE user_id = %d ORDER BY meta_key, umeta_id', $wpdb->usermeta, $user_id), ARRAY_A);
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        if ($keyless && is_array($row)) {
+            $row['user_activation_key'] = '';
+        }
+        if (! $stamped && is_array($meta)) {
+            $meta = array_values(array_filter($meta, static fn (mixed $m): bool => ! is_array($m) || 'last_update' !== ($m['meta_key'] ?? null)));
+        }
         return hash('sha256', (string) wp_json_encode([ 'user' => $row, 'meta' => $meta ]));
     }
 }

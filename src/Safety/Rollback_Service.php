@@ -139,6 +139,11 @@ class Rollback_Service
      */
     public const REFUSED_EXPERIMENT_CHANGED = 'rollback_experiment_changed';
     /**
+     * The object the undo would put back is gone (deleted since, or its plugin's data cannot be read): nothing changed, the undo point stays live (wordpress-mcp#1928).
+     * @api pro
+     */
+    public const REFUSED_OBJECT_GONE = 'rollback_object_gone';
+    /**
      * A file write's restore was attempted and kept by its own checks (issue #602): nothing changed.
      *
      * @api pro
@@ -194,6 +199,14 @@ class Rollback_Service
      * @var array<int, array<string, mixed>>
      */
     private static array $skipped = [];
+
+    /**
+     * The objects the most recent undo put back without being able to see
+     * changes made outside WPMCP (wordpress-mcp#1913).
+     *
+     * @var list<string>
+     */
+    private static array $not_checked = [];
 
     /**
      * The pages the most recent undo of a global class write could not put
@@ -276,7 +289,7 @@ class Rollback_Service
     {
         $details = [ 'action' => $action, 'target' => $target, 'id' => $approval_id ];
         if (Rollback_Approval::read_only()) {
-            $error = new \WP_Error('rollback_force_read_only', 'A read-only connection cannot force a rollback. Nothing was restored.', [ 'status' => 403 ]);
+            $error = self::force_read_only();
             Rollback_Audit::record('refused', $details + [ 'code' => $error->get_error_code() ]);
             return $error;
         }
@@ -958,7 +971,10 @@ class Rollback_Service
             $refused = FunnelKit_Experiment_Snapshot::refusal($snapshot);
             return null === $refused ? null : self::decided('warn', self::REFUSED_EXPERIMENT_CHANGED, $refused);
         }
-        return null;
+        // An object deleted since is refused the same way: undoing its
+        // delete first makes this one undoable again (wordpress-mcp#1928).
+        $gone = Gone_Object::reason($snapshot);
+        return null === $gone ? null : self::decided('warn', self::REFUSED_OBJECT_GONE, $gone);
     }
 
     /**
@@ -1380,6 +1396,19 @@ class Rollback_Service
     }
 
     /**
+     * Return and clear the objects ("type id") the most recent undo put back
+     * without checking for changes made outside WPMCP.
+     *
+     * @return list<string>
+     */
+    public static function take_not_checked(): array
+    {
+        $names             = self::$not_checked;
+        self::$not_checked = [];
+        return $names;
+    }
+
+    /**
      * Return and clear the objects the most recent non_conflicting undo skipped.
      *
      * @return array<int, array<string, mixed>>
@@ -1459,8 +1488,8 @@ class Rollback_Service
 
     /**
      * $snapshot limited to the parts its object's conflict entry restores
-     * (Rollback_Conflicts::restore_keys()); a post snapshot only, and only
-     * when the entry has a footprint.
+     * (Rollback_Conflicts::restore_keys()); a post, term, user or comment
+     * snapshot only, and only when the entry has a footprint.
      *
      * @param array<array-key, mixed>                $snapshot
      * @param array<string, array<int, string>|null> $restore_keys
@@ -1468,7 +1497,12 @@ class Rollback_Service
      */
     private static function scoped(array $snapshot, array $restore_keys): array
     {
-        if ('post' !== ($snapshot['object_type'] ?? null)) {
+        $type = self::str_of($snapshot['object_type'] ?? '');
+        if (in_array($type, Conflict_State::PART_TYPES, true)) {
+            $keys = $restore_keys[ $type . ':' . self::str_of($snapshot['object_id'] ?? '') ] ?? null;
+            return is_array($keys) ? Conflict_State::limited_to($snapshot, $keys) : $snapshot;
+        }
+        if ('post' !== $type) {
             return $snapshot;
         }
         $keys = $restore_keys[ 'post:' . self::str_of($snapshot['object_id'] ?? '') ] ?? null;
@@ -1597,16 +1631,17 @@ class Rollback_Service
      * @return array<string, mixed>|\WP_Error
      * @api pro
      */
-    public static function preview_operation(string $operation_id): array|\WP_Error
+    public static function preview_operation(string $operation_id, string $mode = Rollback_Conflicts::STRICT, string $approval_id = ''): array|\WP_Error
     {
         self::ensure_ledger_schema();
         $row = Snapshot_Store::get_by_operation($operation_id);
         if (null === $row) {
             return new \WP_Error('operation_not_found', sprintf('No undo point exists for operation %s.', $operation_id));
         }
-        // The strict undo's own decision (wpmcp-pro#311): the same unit,
-        // the same refusals in the same order, the same codes.
-        $decision = self::operation_decision($row, $operation_id, Rollback_Conflicts::STRICT);
+        // The undo's own decision in the mode asked for (wpmcp-pro#311,
+        // wordpress-mcp#1921): the same unit, the same refusals in the same
+        // order, the same codes.
+        $decision = self::operation_decision($row, $operation_id, $mode);
         $refusal  = $decision['refusal'];
         if (null !== $refusal && 'refuse' === $refusal['kind']) {
             return new \WP_Error($refusal['code'], $refusal['message'], [ 'status' => 403, 'operation_id' => $operation_id ]);
@@ -1620,11 +1655,17 @@ class Rollback_Service
             $unit    = self::operation_unit($row, $operation_id);
             $entries = null === $unit['refusal'] ? Rollback_Conflicts::check($unit['rows']) : [];
         }
+        $blocked = array_merge(Rollback_Conflicts::conflicts($entries), Rollback_Conflicts::unverifiable($entries));
+        $skips   = null === $refusal && Rollback_Conflicts::NON_CONFLICTING === $mode ? $blocked : [];
+        if (null === $refusal && [] !== $blocked && Rollback_Conflicts::FORCE === $mode && null !== $unit) {
+            $refusal = self::force_preview_refusal('operation', $operation_id, $unit['rows'], $entries, $approval_id, sprintf('Undoing operation %s', $operation_id));
+        }
         $preview = [
             'preview'        => true,
+            'mode'           => $mode,
             'operation_id'   => $operation_id,
             'already_undone' => null !== $undone,
-            'would_restore'  => null === $refusal,
+            'would_restore'  => null === $refusal && [] === $skips,
             'summary'        => Rollback_Conflicts::summary($entries),
             'objects'        => $entries,
         ];
@@ -1638,6 +1679,10 @@ class Rollback_Service
         if ([] !== $lost) {
             $preview['pages_not_restored'] = $lost;
         }
+        if ([] !== $skips) {
+            $preview['partial'] = true;
+            $preview            = self::skipped_result($preview, $skips);
+        }
         if (null !== $refusal) {
             $preview['refused']      = $refusal['message'];
             $preview['refusal_code'] = $refusal['code'];
@@ -1645,7 +1690,7 @@ class Rollback_Service
         $preview['rechecked_under_lock'] = self::RECHECKED_UNDER_LOCK;
         $preview['decided_during_write'] = self::DECIDED_DURING_WRITE;
 
-        return self::legacy_preview($preview, $entries);
+        return self::mode_preview($preview, $entries, $mode);
     }
 
     /**
@@ -1656,11 +1701,12 @@ class Rollback_Service
      * @throws Mutation_Failed When the caller may not undo the session.
      * @api pro
      */
-    public static function preview_session(string $session_id): array
+    public static function preview_session(string $session_id, string $mode = Rollback_Conflicts::STRICT, string $approval_id = ''): array
     {
         self::ensure_ledger_schema();
-        // The strict session undo's own decision (wpmcp-pro#311).
-        $decision = self::session_decision($session_id, Rollback_Conflicts::STRICT);
+        // The session undo's own decision in the mode asked for
+        // (wpmcp-pro#311, wordpress-mcp#1921).
+        $decision = self::session_decision($session_id, $mode);
         $refusal  = $decision['refusal'];
         $rows     = $decision['rows'];
         $live     = $decision['live'];
@@ -1669,18 +1715,44 @@ class Rollback_Service
             // Refused before the conflict check: still list each object.
             $entries = Rollback_Conflicts::check($rows);
         }
-        $preview = [
+        // What the undo decides after session_decision(), with its own code:
+        // the approval a force needs, the objects non_conflicting leaves
+        // alone, and the theme pair of what remains.
+        $blocked = array_merge(Rollback_Conflicts::conflicts($entries), Rollback_Conflicts::unverifiable($entries));
+        $undoes  = $live;
+        $skips   = [];
+        if (null === $refusal && [] !== $blocked) {
+            if (Rollback_Conflicts::FORCE === $mode) {
+                $refusal = self::force_preview_refusal('session', $session_id, $rows, $entries, $approval_id, sprintf('Undoing session "%s"', $session_id));
+            } elseif (Rollback_Conflicts::NON_CONFLICTING === $mode) {
+                $skips  = $blocked;
+                $undoes = self::live_of(self::rows_left($rows, $entries));
+            }
+        }
+        if (null === $refusal && [] !== $undoes) {
+            $theme   = self::session_theme_refusal($session_id, $undoes);
+            $refusal = null === $theme ? null : self::thrown($theme);
+        }
+        $undone_ids = null === $refusal ? self::operation_ids($undoes) : [];
+        $preview    = [
             'preview'        => true,
+            'mode'           => $mode,
             'session_id'     => $session_id,
             'operations'     => count($live),
             'already_undone' => count($rows) - count($live),
-            'would_restore'  => [] !== $live && null === $refusal,
+            'would_restore'  => [] !== $undone_ids,
+            'would_restore_operation_ids' => $undone_ids,
             'summary'        => Rollback_Conflicts::summary($entries),
             'objects'        => $entries,
         ];
         if (null !== $refusal) {
             $preview['refused']      = $refusal['message'];
             $preview['refusal_code'] = $refusal['code'];
+        }
+        if ([] !== $skips) {
+            $preview['partial']                  = true;
+            $preview['would_skip_operation_ids'] = array_values(array_diff(self::operation_ids($live), self::operation_ids($undoes)));
+            $preview                             = self::skipped_result($preview, $skips);
         }
         $preview['rechecked_under_lock'] = self::RECHECKED_UNDER_LOCK;
         $preview['decided_during_write'] = self::DECIDED_DURING_WRITE;
@@ -1689,7 +1761,95 @@ class Rollback_Service
         // are restored, and lists it in its warnings.
         $preview['skips_decided_during_unwind'] = self::SESSION_SKIPS_DURING_UNWIND;
 
-        return self::legacy_preview($preview, $entries);
+        return self::mode_preview($preview, $entries, $mode);
+    }
+
+    /**
+     * The refusal a forced undo over conflicts would meet for want of an
+     * approval, or null when it would go through. Reads only: it requests no
+     * approval, uses none and audits nothing (wordpress-mcp#1921).
+     *
+     * @param array<array-key, mixed>          $rows
+     * @param array<int, array<string, mixed>> $entries
+     * @return array{kind: string, code: string, message: string, error: \WP_Error|null, exception?: \Throwable}|null
+     */
+    private static function force_preview_refusal(string $action, string $target, array $rows, array $entries, string $approval_id, string $what): ?array
+    {
+        $error = null;
+        if (Rollback_Approval::read_only()) {
+            $error = self::force_read_only();
+        } elseif ('' !== $approval_id) {
+            $record = Rollback_Approval::check($approval_id, $action, $target, Rollback_Conflicts::binding($rows, $entries));
+            $error  = $record instanceof \WP_Error ? $record : null;
+        } elseif (! Rollback_Approval::may_force_unattended()) {
+            $error = Rollback_Approval::approval_needed(Rollback_Conflicts::binding($rows, $entries), $what);
+        }
+        return null === $error ? null : self::decided('error', (string) $error->get_error_code(), $error->get_error_message(), $error);
+    }
+
+    private static function force_read_only(): \WP_Error
+    {
+        return new \WP_Error('rollback_force_read_only', 'A read-only connection cannot force a rollback. Nothing was restored.', [ 'status' => 403 ]);
+    }
+
+    /**
+     * The rows a non_conflicting session undo still works on: without those
+     * of conflicting and unfingerprinted objects. A theme switch is one unit
+     * (issue #869): skipping either half skips both. Shared by the undo and
+     * its preview.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @param array<int, array<string, mixed>> $entries
+     * @return array<int, array<string, mixed>>
+     */
+    private static function rows_left(array $rows, array $entries): array
+    {
+        $skip = Rollback_Conflicts::skip_keys($entries);
+        if (isset($skip['option:template']) || isset($skip['option:stylesheet'])) {
+            $skip['option:template']   = true;
+            $skip['option:stylesheet'] = true;
+        }
+        return Rollback_Conflicts::without_conflicts($rows, $skip);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array<string, mixed>>
+     */
+    private static function live_of(array $rows): array
+    {
+        return array_values(array_filter($rows, static fn (array $r): bool => null === Snapshot_Store::rolled_back_at($r)));
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @return list<string> Sorted.
+     */
+    private static function operation_ids(array $rows): array
+    {
+        $ids = array_values(array_map(static fn (array $r): string => self::str_of($r['operation_id'] ?? ''), $rows));
+        sort($ids);
+        return $ids;
+    }
+
+    /**
+     * legacy_preview(), with what the mode asks of a person: a
+     * non_conflicting undo skips, so it needs no approval; a forced one over
+     * conflicts does, unless the preview found it may go through.
+     *
+     * @param array<string, mixed>             $preview
+     * @param array<int, array<string, mixed>> $entries
+     * @return array<string, mixed>
+     */
+    private static function mode_preview(array $preview, array $entries, string $mode): array
+    {
+        $preview = self::legacy_preview($preview, $entries);
+        if (Rollback_Conflicts::NON_CONFLICTING === $mode) {
+            unset($preview['approval_required']);
+        } elseif (Rollback_Conflicts::FORCE === $mode && [] !== Rollback_Conflicts::conflicts($entries)) {
+            $preview['approval_required'] = true;
+        }
+        return $preview;
     }
 
     /**
@@ -1830,7 +1990,7 @@ class Rollback_Service
             // #293).
             self::$skipped = array_merge(Rollback_Conflicts::conflicts($entries), Rollback_Conflicts::unverifiable($entries));
             if ([] !== Rollback_Conflicts::conflicts($entries)) {
-                self::warn(Rollback_Conflicts::skipped_note(sprintf('operation %s', $operation_id), $entries));
+                self::warn(Rollback_Conflicts::skipped_note(sprintf('operation %s', $operation_id), $entries, false));
             }
             if ([] !== Rollback_Conflicts::unverifiable($entries)) {
                 self::warn(Rollback_Conflicts::legacy_skipped_note(sprintf('operation %s', $operation_id), $entries));
@@ -1840,6 +2000,7 @@ class Rollback_Service
         foreach (Rollback_Conflicts::take_back_notes($operation_id, $entries) as $note) {
             self::warn($note);
         }
+        self::$not_checked = Rollback_Conflicts::not_checked($entries);
         // Claimed before it is applied, atomically, so two undos racing for
         // the same operation cannot both apply it. Released again when the
         // restore throws, or when a file restore is refused by its own site
@@ -1900,7 +2061,8 @@ class Rollback_Service
             self::$refusal_code = match (self::map_of($row['snapshot'])['object_type'] ?? '') {
                 File_Write_Snapshot::TYPE           => self::FAILED_FILE,
                 FunnelKit_Experiment_Snapshot::TYPE => self::REFUSED_EXPERIMENT_CHANGED,
-                default                             => self::FAILED_CREATION,
+                Post_Creation_Snapshot::OBJECT_TYPE, Page_Build_Undo::TYPE => self::FAILED_CREATION,
+                default                             => self::REFUSED_OBJECT_GONE,
             };
             return false;
         }
@@ -1960,7 +2122,8 @@ class Rollback_Service
      * creation whose post was left untouched (issue #756, and a build-page's
      * page, wpmcp-pro#326), or an A/B experiment left as it is because it
      * changed since the write (wordpress-mcp#1652; rollback-session reaches
-     * it without the pre-claim check). Such an undo point was not applied,
+     * it without the pre-claim check), or an object that is gone
+     * (wordpress-mcp#1928). Such an undo point was not applied,
      * so it is not recorded as undone.
      */
     private static function restore_failed(array $snapshot): bool
@@ -1971,6 +2134,9 @@ class Rollback_Service
         }
         if (FunnelKit_Experiment_Snapshot::TYPE === $type) {
             return ! FunnelKit_Experiment_Snapshot::last_restored();
+        }
+        if (null !== Gone_Object::reason($snapshot)) {
+            return true;
         }
         return in_array($type, [ Post_Creation_Snapshot::OBJECT_TYPE, Page_Build_Undo::TYPE ], true) && self::$creation_untouched;
     }
@@ -2886,18 +3052,11 @@ class Rollback_Service
         // object's whole chain with them, and listed (#293).
         if ([] !== Rollback_Conflicts::conflicts($entries) || [] !== Rollback_Conflicts::unverifiable($entries)) {
             self::$skipped = array_merge(Rollback_Conflicts::conflicts($entries), Rollback_Conflicts::unverifiable($entries));
-            $skip          = Rollback_Conflicts::skip_keys($entries);
-            // A theme switch is one unit (issue #869): skipping either half
-            // skips both.
-            if (isset($skip['option:template']) || isset($skip['option:stylesheet'])) {
-                $skip['option:template']   = true;
-                $skip['option:stylesheet'] = true;
-            }
-            $rows          = Rollback_Conflicts::without_conflicts($rows, $skip);
-            $live          = array_values(array_filter($rows, static fn (array $r): bool => null === Snapshot_Store::rolled_back_at($r)));
+            $rows          = self::rows_left($rows, $entries);
+            $live          = self::live_of($rows);
             $undone_count  = count($rows) - count($live);
             if ([] !== Rollback_Conflicts::conflicts($entries)) {
-                self::warn(Rollback_Conflicts::skipped_note(sprintf('Session "%s"', $session_id), $entries));
+                self::warn(Rollback_Conflicts::skipped_note(sprintf('Session "%s"', $session_id), $entries, [] !== $live));
             }
             if ([] !== Rollback_Conflicts::unverifiable($entries)) {
                 self::warn(Rollback_Conflicts::legacy_skipped_note(sprintf('Session "%s"', $session_id), $entries));
@@ -2906,6 +3065,8 @@ class Rollback_Service
                 return 0;
             }
         }
+
+        self::$not_checked = Rollback_Conflicts::not_checked($entries);
 
         // The theme options a session puts back must leave a sound template
         // and stylesheet pair, or nothing is restored (issue #869).
@@ -3057,7 +3218,7 @@ class Rollback_Service
             // same widget in different ways; only a reverse-chronological
             // unwind lands on the pre-session manifest.
             if (self::is_session_reverse_snapshot($snapshot)) {
-                if (self::claim_and_apply($snapshot, [ $row_id ], false, 'operation ' . $r['operation_id'])) {
+                if (self::claim_and_apply(self::scoped($snapshot, $restore_keys), [ $row_id ], false, 'operation ' . self::str_of($r['operation_id'] ?? ''))) {
                     $count++;
                 }
                 continue;
@@ -3094,7 +3255,23 @@ class Rollback_Service
         $groups = [];
         $owner  = [];
         foreach ($legacy as $entry) {
-            $key   = self::object_identity($entry['snapshot']);
+            $key = self::object_identity($entry['snapshot']);
+            // A user the session created and then edited (wordpress-mcp#1909):
+            // the edits are undone as the user's own group, and the creation
+            // after them, so its refusal is asked about the account the
+            // create left. A user that is gone already has nothing to put
+            // back, so its creation row still stands for every later one.
+            $created_user = User_Creation_Snapshot::OBJECT_TYPE === $entry['snapshot']['object_type'] ? self::int_of($entry['snapshot']['object_id']) : 0;
+            if ($created_user > 0 && false !== get_userdata($created_user)) {
+                $key = User_Creation_Snapshot::OBJECT_TYPE . ':' . $created_user;
+            }
+            // A status change of an order the session created belongs to the
+            // creation (wordpress-mcp#1918), or it would bring the order back
+            // out of the trash.
+            if (Store_Parts::ORDER_STATUS === $entry['snapshot']['object_type']) {
+                $order = Wc_Order_Snapshot::TYPE . ':' . self::int_of($entry['snapshot']['object_id']);
+                $key   = Wc_Order_Snapshot::CREATE_TYPE === ($groups[ $order ]['snapshot']['object_type'] ?? '') ? $order : $key;
+            }
             $group = $owner[ $key ] ?? $key;
             $known = isset($groups[ $group ]);
             if (! $known) {
@@ -3123,9 +3300,10 @@ class Rollback_Service
             // post_date_gmt set) fails the identity check and stays live.
             // A page build-page created and the session then edited
             // (wpmcp-pro#326) likewise, so its undo meets the page as built.
+            // A comment likewise, so the trash holds the text it was posted with.
             if (
                 $known
-                && in_array($groups[ $group ]['snapshot']['object_type'], [ Post_Creation_Snapshot::OBJECT_TYPE, Page_Build_Undo::TYPE ], true)
+                && in_array($groups[ $group ]['snapshot']['object_type'], [ Post_Creation_Snapshot::OBJECT_TYPE, Page_Build_Undo::TYPE, Comment_Creation_Snapshot::OBJECT_TYPE ], true)
                 && $groups[ $group ]['snapshot']['object_type'] !== $entry['snapshot']['object_type']
                 && ! isset($groups[ $group ]['first'][ $key ])
             ) {
@@ -3136,6 +3314,16 @@ class Rollback_Service
             }
         }
 
+        $groups = self::linked_newest_first($groups);
+
+        // Posts the undo of a creation deletes below with their creation: a
+        // menu item build-page placed, a step a funnel write added. The undo
+        // of the session's edit of one must not bring it back.
+        $deleted      = [];
+        $note_deleted = static function (mixed $id) use (&$deleted): void {
+            $deleted[] = is_numeric($id) ? 'post:' . (int) $id : '';
+        };
+        add_action('deleted_post', $note_deleted);
         $deferred     = [];
         $theme_groups = [];
         foreach ($groups as $key => $group) {
@@ -3143,6 +3331,13 @@ class Rollback_Service
                 continue;
             }
             $snapshot = $group['snapshot'];
+            if ('post' === $snapshot['object_type'] && in_array($key, $deleted, true) && null === get_post(self::int_of($snapshot['object_id'] ?? 0))) {
+                if (Snapshot_Store::claim_rows($group['live'])) {
+                    $count               += count($group['live']);
+                    self::$rows_restored += count($group['live']);
+                }
+                continue;
+            }
             // As before #593, the later rows of a refused group still count
             // (they are deduped onto it) and only the refused row does not.
             // None of them is recorded as undone.
@@ -3168,8 +3363,8 @@ class Rollback_Service
             // the session added to it are removed first (issue #598); its
             // refusal is asked then, once they are gone. A created tax rate
             // likewise, so the session's own edits of it are put back first
-            // (issue #761).
-            if (in_array($snapshot['object_type'], [ Menu_Creation_Snapshot::OBJECT_TYPE, Wc_Tax_Rate_Creation_Snapshot::OBJECT_TYPE ], true)) {
+            // (issue #761), and a created user (wordpress-mcp#1909).
+            if (in_array($snapshot['object_type'], [ Menu_Creation_Snapshot::OBJECT_TYPE, User_Creation_Snapshot::OBJECT_TYPE, Wc_Tax_Rate_Creation_Snapshot::OBJECT_TYPE ], true)) {
                 $deferred[ $key ] = $group;
                 continue;
             }
@@ -3223,6 +3418,7 @@ class Rollback_Service
                 $count += count($group['live']);
             }
         }
+        remove_action('deleted_post', $note_deleted);
         foreach (Term_Restore::remove_created($created_terms) as $warning) {
             self::warn($warning);
         }
@@ -3239,6 +3435,34 @@ class Rollback_Service
     {
         return in_array($snapshot['object_type'], [ 'db_rows', 'db_cleanup', 'acf_options', 'option_set', 'redirection_item', 'plugin_table_rows', 'buddypress_rows', 'bbpress_posts', 'crm_rows', 'funnelkit_automations', 'funnelkit_experiment', 'amelia_rows', 'helpdesk_ticket', 'action_scheduler', 'surecart_object', Wc_Shipping_Zone_Snapshot::TYPE, Wc_Shipping_Zone_Snapshot::CREATE_TYPE ], true)
             || self::is_compiled_widget_snapshot($snapshot);
+    }
+
+    /**
+     * A session's groups with its orders, bookings and memberships newest
+     * first, each in a place one of them held (wordpress-mcp#1918): changing
+     * one moves the status of those linked to it, so the later one's undo
+     * point holds what the earlier change did, and must not be put back last.
+     *
+     * @template T of array
+     * @param array<string, T> $groups
+     * @return array<string, T>
+     */
+    private static function linked_newest_first(array $groups): array
+    {
+        $linked = [];
+        foreach ($groups as $key => $group) {
+            if (in_array(self::map_of($group['snapshot'] ?? null)['object_type'] ?? '', Store_Parts::LINKED, true)) {
+                $linked[] = $key;
+            }
+        }
+        $places = $linked;
+        $out    = [];
+        foreach (array_keys($groups) as $key) {
+            $take         = in_array($key, $places, true) ? array_pop($linked) ?? $key : $key;
+            $out[ $take ] = $groups[ $take ];
+        }
+
+        return $out;
     }
 
     /**
@@ -3754,6 +3978,10 @@ class Rollback_Service
     private static function apply_user_snapshot(array $snapshot): void
     {
         $user_id = (int) $snapshot['object_id'];
+        if (false === get_userdata($user_id)) {
+            self::warn(sprintf('user %d no longer exists, so nothing was restored.', $user_id));
+            return;
+        }
 
         if (! empty($snapshot['data']['fields'])) {
             // wp_update_user() unslashes; the snapshot holds raw stored values.
@@ -5049,6 +5277,12 @@ class Rollback_Service
         self::refresh_woocommerce_lookup_row($object_id);
 
         if ('product_variation' !== $post_type) {
+            // WooCommerce names a variation after its product as it reads it,
+            // so an undone rename reaches the variations here.
+            foreach (Creation_Targets::variations($object_id) as $variation_id) {
+                clean_post_cache($variation_id);
+                wc_get_product($variation_id);
+            }
             return;
         }
 
@@ -5544,6 +5778,11 @@ class Rollback_Service
                 continue;
             }
             self::$trashed[] = [ 'id' => $post_id, 'post_type' => (string) $current->post_type, 'title' => (string) $current->post_title ];
+            // A trashed variation still counts in its product's stored price
+            // range and stock status until WooCommerce works them out again.
+            if ('product_variation' === $current->post_type) {
+                self::refresh_woocommerce_product($post_id);
+            }
         }
     }
 

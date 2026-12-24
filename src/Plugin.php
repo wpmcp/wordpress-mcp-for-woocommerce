@@ -1409,7 +1409,7 @@ final class Plugin
                 'properties' => [
                     'post_id'    => [ 'type' => 'integer' ],
                     'taxonomy'   => [ 'type' => 'string' ],
-                    'terms'      => [ 'type' => 'array' ],
+                    'terms'      => [ 'type' => 'array', 'items' => [ 'type' => [ 'integer', 'string' ] ] ],
                     'mode'       => [ 'type' => 'string' ],
                     'session_id' => [ 'type' => 'string' ],
                 ],
@@ -1747,7 +1747,7 @@ final class Plugin
                 'type'       => 'object',
                 'properties' => [
                     'group' => [ 'type' => 'string' ],
-                    'keys'  => [ 'type' => 'array' ],
+                    'keys'  => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
                 ],
             ],
             [$get_settings, 'handle'],
@@ -2159,7 +2159,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/install-theme',
             'free',
-            'Install a theme from wordpress.org by slug. activate:true needs an opt-in; undoable',
+            'Install a theme from wordpress.org by slug. activate:true needs an opt-in (undoable)',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -2895,7 +2895,7 @@ final class Plugin
      * tools. Most pairs register unconditionally: availability is a call-time
      * concern for them (a missing host plugin yields a structured
      * integration_unavailable error, never a fatal). The forms adapters
-     * (issue #66) opt out of that through
+     * (issue #66) and ACF (wordpress-mcp#1903) opt out of that through
      * Integration_Dispatcher::registers_only_when_available() and register
      * only while their host plugin is loaded. This runs on
      * wp_abilities_api_init, after every plugin has loaded, so that check sees
@@ -3356,7 +3356,7 @@ final class Plugin
             [
                 'type'       => 'object',
                 'properties' => [
-                    'blocks' => [ 'type' => 'array' ],
+                    'blocks' => [ 'type' => 'array', 'items' => [ 'type' => 'object' ] ],
                 ],
                 'required'   => [ 'blocks' ],
             ],
@@ -3430,7 +3430,7 @@ final class Plugin
                     'id'            => $id,
                     'action'        => [ 'type' => 'string', 'enum' => [ 'save', 'add_block', 'update_block', 'remove_block', 'revert', 'variation' ] ],
                     'content'       => [ 'type' => 'string' ],
-                    'blocks'        => [ 'type' => 'array' ],
+                    'blocks'        => [ 'type' => 'array', 'items' => [ 'type' => 'object' ] ],
                     'path'          => [ 'type' => 'array', 'items' => [ 'type' => 'integer' ] ],
                     'attrs'         => [ 'type' => 'object' ],
                     'inner_html'    => [ 'type' => 'string' ],
@@ -3479,7 +3479,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/add-block',
             'free',
-            'Insert ONE block ("<!-- wp:... -->" markup) into a post at path (zero-based indexes into the parse-blocks tree; the last may equal the sibling count to append). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; other blocks stay byte-identical',
+            'Insert ONE block ("<!-- wp:... -->" markup) into a post at path (zero-based indexes into the parse-blocks tree; the last may equal the sibling count to append). expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; other blocks stay byte-identical',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3499,7 +3499,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/update-block',
             'free',
-            'Update ONE block by path (zero-based indexes into the parse-blocks tree, through innerBlocks): replace attrs (whole) and/or inner_html (leaf blocks only; a container\'s children by their own paths). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; other blocks stay byte-identical',
+            'Update ONE block by path (zero-based indexes into the parse-blocks tree, through innerBlocks): replace attrs (whole) and/or inner_html (leaf blocks only; a container\'s children by their own paths). expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; other blocks stay byte-identical',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3520,7 +3520,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/remove-block',
             'free',
-            'Remove ONE block by path (zero-based indexes into the parse-blocks tree, descending innerBlocks); nested removals keep the container. Needs expected_hash (content_hash from parse-blocks); stale reads refused. Undo: rollback-operation',
+            'Remove ONE block by path (zero-based indexes into the parse-blocks tree, descending innerBlocks); nested removals keep the container. expected_hash (content_hash from parse-blocks); stale reads refused. Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3539,7 +3539,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/move-block',
             'free',
-            'Move the block at from_path to position to_index among its own siblings (same parent only; across parents: remove-block + add-block). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
+            'Move the block at from_path to position to_index among its own siblings (same parent only; across parents: remove-block + add-block). expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3559,7 +3559,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/duplicate-block',
             'free',
-            'Duplicate the block at path (deep copy, inserted immediately after the original within the same parent) and return the copy\'s new_path. Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
+            'Duplicate the block at path (deep copy, inserted immediately after the original within the same parent) and return the copy\'s new_path. expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -3593,7 +3593,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/insert-pattern',
             'free',
-            'Insert a registered block pattern\'s blocks into a post at path (add-block\'s path semantics; whitespace filler dropped). Needs expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; existing blocks stay byte-identical',
+            'Insert a registered block pattern\'s blocks into a post at path (add-block\'s path semantics; whitespace filler dropped). expected_hash (content_hash from parse-blocks); stale reads refused. Snapshot-first; existing blocks stay byte-identical',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -4299,12 +4299,12 @@ final class Plugin
                 'type'       => 'object',
                 'properties' => [
                     'name'        => [ 'type' => 'string' ],
-                    'domains'     => [ 'type' => 'array' ],
-                    'operations'  => [ 'type' => 'array' ],
-                    'abilities'   => [ 'type' => 'array' ],
+                    'domains'     => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
+                    'operations'  => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
+                    'abilities'   => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
                     'mode'        => [ 'type' => 'string' ],
                     'exposure'    => [ 'type' => 'string' ],
-                    'allowed_ips' => [ 'type' => 'array' ],
+                    'allowed_ips' => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
                 ],
                 'required'   => [ 'name' ],
             ],
@@ -4829,9 +4829,8 @@ final class Plugin
     /**
      * Register the Elementor widget catalog tools as free-tier abilities.
      *
-     * Registered unconditionally, matching every other tool group: a caller
-     * only reaches a handler by invoking the ability, and each handler
-     * degrades gracefully with a WP_Error when Elementor is not loaded. Both
+     * Each declares the Elementor runtime in requires, so the Registrar holds
+     * it off the tool list while Elementor is not loaded. Both
      * tools are read-only (list-widgets and get-widget-schema inspect
      * Elementor's own widgets manager plus the curated widget catalog and
      * never touch post content), so neither is routed through the safety
@@ -4841,8 +4840,9 @@ final class Plugin
      */
     private function register_elementor_abilities(Registrar $registrar): void
     {
-        // Need the Elementor runtime: listed without it, refused as their
-        // handlers did (wordpress-mcp#1672).
+        // Need the Elementor runtime: held off the tool list without it
+        // (wordpress-mcp#1903); refused as their handlers did when it goes
+        // away after registration (wordpress-mcp#1672).
         $elementor_runtime = [ 'plugin' => [ 'elementor' => 'Elementor' ], 'class' => 'Elementor\\Plugin', 'refusal' => 'elementor_not_active' ]; // central-list-ok: Elementor check moved onto requires (wordpress-mcp#1672)
         $list_widgets      = new List_Widgets();
         $get_widget_schema = new Get_Widget_Schema();
@@ -4850,13 +4850,14 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/list-widgets',
             'free',
-            'List Elementor widgets (name, title, tier, source, atomic, purpose). Filter by tier (free/pro/unknown), source, plugin, category or search (name, title, keywords); counts_by_source. icons: search icon {value, library} instead (library, limit)',
+            'List Elementor widgets (name, title, tier, source, atomic, purpose). Filter by tier (free/pro/unknown), source, plugin, atomic, category or search (+ keywords); counts_by_source. icons: search icon {value, library} instead (library, limit)',
             [
                 'type'       => 'object',
                 'properties' => [
                     'tier'     => [ 'type' => 'string' ],
                     'source'   => [ 'type' => 'string' ], // central-list-ok: list-widgets filter input
                     'plugin'   => [ 'type' => 'string' ], // central-list-ok: list-widgets filter input
+                    'atomic'   => [ 'type' => 'boolean' ], // central-list-ok: list-widgets filter input
                     'category' => [ 'type' => 'string' ],
                     'search'   => [ 'type' => 'string' ],
                     'icons'    => [ 'type' => 'string' ], // central-list-ok: list-widgets icon search input (wpmcp-pro#29)
@@ -4973,7 +4974,8 @@ final class Plugin
     private function register_woocommerce_abilities(Registrar $registrar): void
     {
         // WooCommerce is declared on each tool's requires (wordpress-mcp#1675):
-        // listed without it, refused with plugin_missing at call time.
+        // held off the tool list without it, refused with plugin_missing
+        // (wordpress-mcp#1903).
         $requires = [ 'plugin' => [ 'woocommerce' => 'WooCommerce' ], 'class' => 'WooCommerce', 'refusal' => 'plugin_missing' ]; // central-list-ok: WooCommerce check moved onto requires (wordpress-mcp#1675)
         $register = static function (Ability $ability) use ($registrar, $requires): void {
             $ability->requires += $requires; // central-list-ok: WooCommerce check moved onto requires (wordpress-mcp#1675)
@@ -5663,7 +5665,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/build-page',
             'free',
-            'Compose a page from ONE declarative spec: title, a recursive sections/blocks tree, media (existing attachment ids), optional menu placement. One atomic, recoverable operation: the spec is strictly validated (node-path errors, bounded size/nodes/depth) before any write, a mid-build failure removes everything it created, and success returns one operation_id whose rollback-operation removes the page and its menu placement. Markup is composed deterministically; nothing in the spec is executed. The spec composes block editor (Gutenberg) markup. dry_run=true validates and composes WITHOUT writing, reporting element counts per node type, nesting depth, markup size and every referential problem at once',
+            'Compose a page from ONE spec: title, a recursive sections/blocks tree, media (existing attachment ids), optional menu placement. One atomic operation: the spec is validated (node-path errors, bounded size/nodes/depth) before any write, a mid-build failure removes everything it created, and rollback-operation on the returned operation_id removes the page and its menu placement. The spec composes block editor (Gutenberg) markup. dry_run=true validates and composes WITHOUT writing, reporting element counts, nesting depth, markup size and every referential problem at once',
             [
                 'type'       => 'object',
                 'properties' => [
@@ -6284,7 +6286,7 @@ final class Plugin
         $registrar->register(new Ability(
             'wpmcp/create-redirect',
             'free',
-            'Create a redirect (in the active redirect plugin, else WPMCP\'s own table) from a source path to a target URL or target_post_id (survives slug changes). Chains flatten to one hop, loops are refused; the stored target is reported. Snapshotted; rollback-operation removes it',
+            'Create a redirect (in the active redirect plugin, else WPMCP\'s own table) from a source path to a target URL or target_post_id (only provider wpmcp follows later slug changes). Chains flatten to one hop, loops refused; stored target reported. Undo: rollback-operation',
             [
                 'type'       => 'object',
                 'properties' => [

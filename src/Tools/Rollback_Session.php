@@ -28,7 +28,7 @@ class Rollback_Session
         }
         // A preview restores nothing (wpmcp-pro#225).
         if (true === ($args['preview'] ?? false)) {
-            return Rollback_Service::preview_session($session_id);
+            return Rollback_Service::preview_session($session_id, Rollback_Conflicts::mode($args['mode'] ?? null), is_string($args['approval_id'] ?? null) ? $args['approval_id'] : '');
         }
         $mode     = Rollback_Conflicts::mode($args['mode'] ?? null);
         $approval = is_string($args['approval_id'] ?? null) ? $args['approval_id'] : '';
@@ -77,6 +77,12 @@ class Rollback_Session
         $trashed = Rollback_Service::take_trashed();
         if ([] !== $trashed) {
             $out['moved_to_trash'] = $trashed;
+        }
+        // Types with no "changed since" check: later WPMCP operations were
+        // looked for, changes made outside it were not (wordpress-mcp#1913).
+        $not_checked = Rollback_Service::take_not_checked();
+        if ([] !== $not_checked) {
+            $out['outside_changes_not_checked'] = $not_checked;
         }
         $recovery = Rollback_Service::take_recovery();
         if (null !== $recovery) {

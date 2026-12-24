@@ -8,7 +8,9 @@ use WPMCP\Governance\Governance_Audit_Log;
 use WPMCP\Identity\Identity_Context;
 use WPMCP\Memory\Memory_Guard;
 use WPMCP\RateLimit\Rate_Limiter;
+use WPMCP\Safety\Creation_Targets;
 use WPMCP\Safety\Operation_Context;
+use WPMCP\Safety\Own_Changes;
 use WPMCP\Safety\Session_Id;
 use WPMCP\Tools\Content\Content_Guard;
 
@@ -161,9 +163,11 @@ class Registrar
         // An ability whose requires names a plugin that is not loaded is
         // held, not declared (wordpress-mcp#1114): it stays off tools/list
         // and the ability grid, as a 2.0 module whose Requires is unmet does,
-        // and a call to it is told which plugin to activate (#790). One that
-        // declares a refusal code stays listed and is refused at call time.
-        if (self::ability_permitted($a) && ! isset($a->requires['refusal'])) {
+        // and a call to it is told which plugin to activate (#790). A declared
+        // refusal code changes only what plugin_missing() answers when the
+        // plugin goes away after registration, not whether the tool is listed
+        // (wordpress-mcp#1903).
+        if (self::ability_permitted($a)) {
             $missing = self::unloaded_requirement($a);
             if (null !== $missing) {
                 $this->hold_for_plugin($a, $missing['name']);
@@ -1216,6 +1220,7 @@ class Registrar
             $started = microtime(true);
             if (0 === self::$depth++) {
                 ++self::$call_id;
+                Own_Changes::begin();
             }
             try {
                 // Guarded: a handler that throws inside an in-process REST
@@ -1265,7 +1270,10 @@ class Registrar
                 // supported WordPress the same outcome.
                 return self::exception_error($a, $e);
             } finally {
-                --self::$depth;
+                if (0 === --self::$depth) {
+                    Creation_Targets::settle();
+                    Own_Changes::settle($a->name, $mark);
+                }
             }
 
             // A write recorded under its connection's automatic session

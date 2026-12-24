@@ -67,7 +67,9 @@ class Update_User
                 // The usermeta wp_update_user() writes; an undo removes only
                 // these if they are new, never a key another plugin added
                 // since (wpmcp-pro#465).
-                'extra_snapshot_data' => [ 'written_meta' => self::written_meta($user) ],
+                'extra_snapshot_data' => [
+                    'written_meta' => self::written_meta($user),
+                ],
             ],
             function () use ($id, $changes): void {
                 $result = wp_update_user(wp_slash(array_merge(['ID' => $id], $changes)));
@@ -110,6 +112,13 @@ class Update_User
                 continue;
             }
             $value = (string) $args[ $input ];
+            if ('user_email' === $column) {
+                $value = trim($value);
+                // Checked before cleaning, which would make it another address (wordpress-mcp#1905).
+                if ('' !== $value && false === is_email($value)) {
+                    throw new \InvalidArgumentException('email is not a valid email address.');
+                }
+            }
             $changes[ $column ] = ('user_email' === $column) ? sanitize_email($value) : sanitize_text_field($value);
         }
         return $changes;
