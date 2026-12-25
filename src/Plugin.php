@@ -781,6 +781,7 @@ final class Plugin
             // Tools an update added and the state they arrived in (issue
             // #853), on the Dashboard until an administrator dismisses it.
             New_Tools_Notice::register();
+            \WPMCP\Admin\Unchecked_Undo_Notice::register(); // central-list-ok: wpmcp-pro#1134
             // Compact tool-surface mode (issue #79): in compact mode the
             // adapter's advertised tools/list collapses to the meta-tools
             // plus connection basics. Exposure-only - registration and

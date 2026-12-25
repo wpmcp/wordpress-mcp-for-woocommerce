@@ -71,7 +71,7 @@ final class Stage_First_Step
                 <?php
                 echo wp_kses(sprintf(
                     /* translators: %s: link to the Stage-first editing switch */
-                    __('Turn on %s so AI changes to a live Elementor page go to a copy you review before it is published.', 'safe-mcp-for-woocommerce'),
+                    __('Turn on %s so Elementor edits to a published page go to a copy first. The AI can publish the copy itself, so ask it to wait if you want to look first.', 'safe-mcp-for-woocommerce'),
                     '<a href="' . esc_url($switch_url) . '">' . esc_html__('Stage-first editing', 'safe-mcp-for-woocommerce') . '</a>'
                 ), [ 'a' => [ 'href' => true ] ]);
                 ?>
