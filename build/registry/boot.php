@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 return [
     'format' => 1,
-    'hash' => '2af024f034c81089a679f2f13d19ba8ea84b3ae2',
+    'hash' => 'd3e98a91bbe9465b2d4fbb5a1d8da9f9bbfc7c3a',
     'flavor' => 'woocommerce',
     'flavor_definition' => [
         'id' => 'woocommerce',
