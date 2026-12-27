@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.5.0
+Stable tag: 2.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.5.1 =
+A fix release. WPBakery post grids that the AI edits now reach visitors, and long WP-CLI sessions keep WordPress's REST routes. No content was lost.
+
+* Fixed: WPBakery: post grids that the AI edits or adds, and grids brought back by a revision restore, now reach visitors. WPBakery serves a grid from a stored copy, which was not refreshed.
+* Fixed: in a WP-CLI (stdio) session, rebuilding Elementor CSS could make WordPress's own REST routes answer 404 to call-rest until the session ended. Connections over HTTP were not affected.
 
 = 2.5.0 =
 A rewrite of a whole page can be refused when the content changed since the AI read it, and site backups keep the package files that plugins and themes ship.
@@ -319,6 +325,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.5.1 =
+WPBakery post grids that the AI edits now reach visitors, and long WP-CLI sessions keep WordPress's REST routes.
 
 = 2.5.0 =
 Backups now include the zip, gz, tar and sql files of plugins and themes up to 10 MB; make a new backup after the update. A page rewrite can be refused when the page changed since the AI read it.
