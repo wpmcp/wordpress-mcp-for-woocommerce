@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.5.1
+Stable tag: 2.5.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.5.2 =
+A fix release. Undo works on a Cornerstone page after someone has viewed it. No content was lost.
+
+* Fixed: a change to a Cornerstone page can be undone after someone has viewed the page. Cornerstone stores the page's generated styles again on a visit, and undo took that for a later edit and refused.
 
 = 2.5.1 =
 A fix release. WPBakery post grids that the AI edits now reach visitors, and long WP-CLI sessions keep WordPress's REST routes. No content was lost.
@@ -325,6 +330,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.5.2 =
+Undo works on Cornerstone pages after someone has viewed them.
 
 = 2.5.1 =
 WPBakery post grids that the AI edits now reach visitors, and long WP-CLI sessions keep WordPress's REST routes.
