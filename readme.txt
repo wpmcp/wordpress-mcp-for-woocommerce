@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.6.0
+Stable tag: 2.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.7.0 =
+A mistaken undo can now be undone, and the plugin tells you when its undo history takes a lot of database space.
+
+* Added: an undo can be undone. A normal undo first saves the state it replaces and returns a recovery session. If the undo was a mistake, rolling back that session brings the change back, unless somebody edited the item since. File changes, database rows and newly created content are not covered, and the result says so.
+* Added: Site Health and an admin notice say when the undo history takes more than 500 MB in the database. Nothing is deleted for you.
 
 = 2.6.0 =
 Works with WooCommerce 11.4 and Elementor 4.4.5 without notices, and includes a security update of WordPress's MCP library. No content was lost.
@@ -338,6 +344,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.7.0 =
+A mistaken undo can be undone, and Site Health warns about a very large undo history.
 
 = 2.6.0 =
 Removes the WooCommerce 11.4 notice that WPMCP needs an update, and includes a security update of the MCP library.
