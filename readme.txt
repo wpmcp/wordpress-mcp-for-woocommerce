@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.7.0
+Stable tag: 2.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,16 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.8.0 =
+Some plugins keep their content in hidden custom fields. You can now open one such field to your AI, on one content type, for reading or for editing. Everything stays closed until you do.
+
+* Added: Hidden fields, under WPMCP > Opt-in operations. A site administrator opens one exact field on one content type, as read only or read and edit, after confirming what it means. Close it again at any time. Changes made on the screen are recorded in the governance audit log. Developers can use the wpmcp_protected_meta_allowlist filter.
+* Changed: when an AI asks for a hidden field that is closed, get-post-meta and set-post-meta now say that access is off, where a person can open it, and that AI cannot switch it on. Before, the read came back empty. The full read names the hidden fields it left out, without their values.
+* Never opened, whatever the list says: page builder layouts, orders and bookings, the fields WordPress and WPMCP use themselves, and fields whose name says they hold code, a password or key, or personal data. Using an opened field takes an administrator account.
+* Added: set-post-meta accepts arrays, numbers and true or false, not only text. Text sent to a hidden field that holds an array is refused unless it is the array as JSON.
+* Added: Simple Floating Menu buttons and settings can be edited this way. Each change goes through that plugin's own checks for links, icons, colors and sizes, and can be undone.
+* Fixed: set-post-meta refuses the id of a revision and names the post to use. WordPress stored such a value on the live post, and the undo point did not cover it.
 
 = 2.7.0 =
 A mistaken undo can now be undone, and the plugin tells you when its undo history takes a lot of database space.
@@ -344,6 +354,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.8.0 =
+Hidden plugin fields can be opened to AI, one field at a time, by a site administrator. Nothing is open after the update.
 
 = 2.7.0 =
 A mistaken undo can be undone, and Site Health warns about a very large undo history.
