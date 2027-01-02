@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.8.0
+Stable tag: 2.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,16 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.10.0 =
+Fixes a bug where a change aimed at a post revision could reach the live post, and adds deleting old undo points and faster tool lists.
+
+* Fixed: tools that change a post refuse the id of a revision or autosave and name the post to use. Before, some changes aimed at a revision also changed the live post, outside the undo point.
+* Fixed: undoing an older change that was made on a revision no longer writes over the live post.
+* Added: Agent History can delete undo points older than a number of days you choose. It shows how many and how much space first. Only a site manager can do it, never an AI, and nothing is deleted by itself. The undo history size warning and Site Health link to it.
+* Changed: listing the tools takes about 14 percent less CPU time.
+* Fixed: set-term-meta no longer logs a PHP warning about a missing type.
+* Fixed: removing an undo point's backup files never follows a link out of the backup folder.
 
 = 2.8.0 =
 Some plugins keep their content in hidden custom fields. You can now open one such field to your AI, on one content type, for reading or for editing. Everything stays closed until you do.
@@ -354,6 +364,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.10.0 =
+Fixes a bug where a change aimed at a post revision could reach the live post outside the undo point. Updating is recommended.
 
 = 2.8.0 =
 Hidden plugin fields can be opened to AI, one field at a time, by a site administrator. Nothing is open after the update.
