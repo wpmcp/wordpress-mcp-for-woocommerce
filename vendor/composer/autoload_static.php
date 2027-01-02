@@ -447,6 +447,7 @@ class ComposerStaticInit091be1b778e1bd10af98b3b8340996f5
         'WPMCP\\Tools\\Comments\\Reply_To_Comment' => __DIR__ . '/../..' . '/src/Tools/Comments/Reply_To_Comment.php',
         'WPMCP\\Tools\\Compose\\Block_Composer' => __DIR__ . '/../..' . '/src/Tools/Compose/Block_Composer.php',
         'WPMCP\\Tools\\Compose\\Build_Page' => __DIR__ . '/../..' . '/src/Tools/Compose/Build_Page.php',
+        'WPMCP\\Tools\\Compose\\Build_Page_Ability' => __DIR__ . '/../..' . '/src/Tools/Compose/Build_Page_Ability.php',
         'WPMCP\\Tools\\Compose\\Page_Composer' => __DIR__ . '/../..' . '/src/Tools/Compose/Page_Composer.php',
         'WPMCP\\Tools\\Compose\\Page_Composers' => __DIR__ . '/../..' . '/src/Tools/Compose/Page_Composers.php',
         'WPMCP\\Tools\\Compose\\Page_Spec' => __DIR__ . '/../..' . '/src/Tools/Compose/Page_Spec.php',

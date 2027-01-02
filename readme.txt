@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.10.0
+Stable tag: 2.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,9 @@ In wp-content/uploads/wpmcp-site-backups by default, behind a deny rule that Apa
 Same safety core, same snapshot engine, scoped to what a WooCommerce store needs. If you later want more integrations, the full plugin replaces this one in place; page-builder editing (Elementor, Bricks, Divi) is part of WPMCP Pro.
 
 == Changelog ==
+
+= 2.11.0 =
+* No changes for stores. The news in WPMCP 2.11.0 is in tools this edition does not include.
 
 = 2.10.0 =
 Fixes a bug where a change aimed at a post revision could reach the live post, and adds deleting old undo points and faster tool lists.
@@ -364,6 +367,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.11.0 =
+No changes for stores. There is no need to update from 2.10.0.
 
 = 2.10.0 =
 Fixes a bug where a change aimed at a post revision could reach the live post outside the undo point. Updating is recommended.

@@ -5672,7 +5672,7 @@ final class Plugin
             'required'    => [ 'type' ],
         ];
 
-        $registrar->register(new Ability(
+        $registrar->register(\WPMCP\Tools\Compose\Build_Page_Ability::extended(new Ability(
             'wpmcp/build-page',
             'free',
             'Compose a page from ONE spec: title, a recursive sections/blocks tree, media (existing attachment ids), optional menu placement. One atomic operation: the spec is validated (node-path errors, bounded size/nodes/depth) before any write, a mid-build failure removes everything it created, and rollback-operation on the returned operation_id removes the page and its menu placement. The spec composes block editor (Gutenberg) markup. dry_run=true validates and composes WITHOUT writing, reporting element counts, nesting depth, markup size and every referential problem at once',
@@ -5713,7 +5713,7 @@ final class Plugin
             'edit_posts',
             'content',
             'create'
-        ));
+        )));
     }
 
     private function register_menu_abilities(Registrar $registrar): void

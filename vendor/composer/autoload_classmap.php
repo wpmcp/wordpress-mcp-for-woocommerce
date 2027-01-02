@@ -407,6 +407,7 @@ return array(
     'WPMCP\\Tools\\Comments\\Reply_To_Comment' => $baseDir . '/src/Tools/Comments/Reply_To_Comment.php',
     'WPMCP\\Tools\\Compose\\Block_Composer' => $baseDir . '/src/Tools/Compose/Block_Composer.php',
     'WPMCP\\Tools\\Compose\\Build_Page' => $baseDir . '/src/Tools/Compose/Build_Page.php',
+    'WPMCP\\Tools\\Compose\\Build_Page_Ability' => $baseDir . '/src/Tools/Compose/Build_Page_Ability.php',
     'WPMCP\\Tools\\Compose\\Page_Composer' => $baseDir . '/src/Tools/Compose/Page_Composer.php',
     'WPMCP\\Tools\\Compose\\Page_Composers' => $baseDir . '/src/Tools/Compose/Page_Composers.php',
     'WPMCP\\Tools\\Compose\\Page_Spec' => $baseDir . '/src/Tools/Compose/Page_Spec.php',
