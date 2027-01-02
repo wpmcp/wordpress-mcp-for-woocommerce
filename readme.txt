@@ -4,7 +4,7 @@ Tags: ecommerce, mcp, ai, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.11.0
+Stable tag: 2.12.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,8 +145,16 @@ Same safety core, same snapshot engine, scoped to what a WooCommerce store needs
 
 == Changelog ==
 
+= 2.12.0 =
+Undo fixes: returning connections and images that are used elsewhere.
+
+* Fixed: a connection that comes back after its old undo points were cleared can undo its new changes again.
+* Fixed: undoing an import keeps an image that is used elsewhere on the site, and tells you where.
+* Changed: find-unused-media looks in many more places, lists images it is not sure about separately, and reports an error when its search fails.
+* Fixed: an empty _meta added by another plugin no longer breaks a tool's entry in the tool list.
+
 = 2.11.0 =
-* No changes for stores. The news in WPMCP 2.11.0 is in tools this edition does not include.
+* No changes for stores. The news is in tools this edition does not include.
 
 = 2.10.0 =
 Fixes a bug where a change aimed at a post revision could reach the live post, and adds deleting old undo points and faster tool lists.
@@ -367,6 +375,9 @@ Admin:
 * Agent Memory: saving an entry with an empty body or a bad target in wp-admin shows the error and keeps what you entered, instead of silently dropping severity and targets (#1275).
 
 == Upgrade Notice ==
+
+= 2.12.0 =
+Undo fixes for returning connections and images that are used elsewhere.
 
 = 2.11.0 =
 No changes for stores. There is no need to update from 2.10.0.
